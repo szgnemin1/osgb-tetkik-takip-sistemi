@@ -85,92 +85,65 @@ export const runVetaScraper = async (
   username: string,
   password: string,
   targetTcs?: string[],
-  limit: number = 20
+  limit: number = 50
 ): Promise<ScrapedRecord[]> => {
   const targetUrl = portalUrl || 'https://yonetimakademi.veta.com.tr/account/login';
-  console.log(`[Scraper:VETA] Starting scraper for: ${targetUrl}`);
   const pdfDir = ensurePdfDir();
   const results: ScrapedRecord[] = [];
-
   const browser = await launchChromiumBrowser();
   const context = await browser.newContext({ acceptDownloads: true });
   const page = await context.newPage();
-
   try {
     await page.goto(targetUrl, { timeout: 60000 });
     await page.fill("input[name*='User' i], input[type='text']", username);
     await page.fill("input[type='password']", password);
     await page.click("button[type='submit'], input[type='submit']");
     await page.waitForLoadState('networkidle', { timeout: 60000 });
-    console.log('[Scraper:VETA] Login successful.');
-
-    const rows = await page.locator('table tbody tr').all();
-    console.log(`[Scraper:VETA] Total rows found: ${rows.length}`);
-
+    // Grid'in yüklenmesini bekle
+    await page.waitForSelector('table tbody tr', { timeout: 15000 }).catch(() => null);
+    // DevExtreme sayfalarını tespit et
+    const pageButtons = await page.locator('.dx-page').all();
+    const totalPages = Math.max(1, pageButtons.length);
     let processed = 0;
-    for (let i = 0; i < rows.length; i++) {
+    for (let p = 0; p < totalPages; p++) {
       if (processed >= limit) break;
-      const row = rows[i];
-      const cells = await row.locator('td').all();
-      if (cells.length < 6) continue;
-
-      const recordId = (await cells[0].innerText()).trim();
-      const dateStr = (await cells[1].innerText()).trim();
-      const company = cells.length > 2 ? (await cells[2].innerText()).trim() : '';
-      const tc = (await cells[3].innerText()).trim();
-      const name = (await cells[4].innerText()).trim();
-      const statusText = (await cells[5].innerText()).trim().toLowerCase();
-
-      if (!tc || tc.length < 10) continue;
-
-      const downloadLink = row.locator("a[href*='PdfRaporGoster'], a[href*='GetPdfRapor']").first();
-      const hasDownload = (await downloadLink.count()) > 0;
-
-      if (hasDownload) {
-        const href = await downloadLink.getAttribute('href');
-        const cleanTc = sanitizeFilenamePart(tc);
-        const cleanRecordId = sanitizeFilenamePart(recordId);
-        const pdfFileName = `${cleanTc}_${cleanRecordId}.pdf`;
-        const filePath = path.join(pdfDir, pdfFileName);
-        const webPdfPath = `/uploads/pdfs/${pdfFileName}`;
-
-        if (fs.existsSync(filePath) && fs.statSync(filePath).size > 1000) {
-          const isCompleted = statusText.includes('bitmi');
-          results.push({
-            tcNo: tc,
-            fullName: name,
-            protocolId: recordId,
-            date: dateStr,
-            company: company,
-            status: isCompleted ? 'COMPLETED' : 'PARTIAL',
-            pdfPath: webPdfPath,
-            institutionType: 'VETA'
-          });
-          processed++;
-          continue;
+      if (p > 0) {
+        const pageBtn = page.locator('.dx-page').nth(p);
+        if (await pageBtn.count() > 0) {
+          await pageBtn.click();
+          await page.waitForTimeout(1500);
+          await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => null);
         }
-
-        console.log(`[Scraper:VETA] Downloading PDF for ${name} (${tc}) - Durum: ${statusText}...`);
-        try {
-          const downloadPromise = page.waitForEvent('download', { timeout: 30000 }).catch(() => null);
-          await downloadLink.click();
-          const download = await downloadPromise;
-
-          if (download) {
-            await download.saveAs(filePath);
-          } else if (href) {
-            // Direct fetch fallback
-            const fullUrl = new URL(href, targetUrl).toString();
-            const cookies = await context.cookies();
-            const cookieHeader = cookies.map(c => `${c.name}=${c.value}`).join('; ');
-            const fetch = require('node-fetch');
-            const res = await fetch(fullUrl, { headers: { Cookie: cookieHeader } });
-            const buf = await res.buffer();
-            fs.writeFileSync(filePath, buf);
-          }
-
-          if (fs.existsSync(filePath) && fs.statSync(filePath).size > 1000) {
-            const isCompleted = statusText.includes('bitmi');
+      }
+      const rows = await page.locator('table tbody tr').all();
+      for (let i = 0; i < rows.length; i++) {
+        if (processed >= limit) break;
+        const row = rows[i];
+        const cells = await row.locator('td').all();
+        if (cells.length < 6) continue;
+        const recordId = (await cells[0].innerText()).trim();
+        const dateStr = (await cells[1].innerText()).trim();
+        const company = cells.length > 2 ? (await cells[2].innerText()).trim() : '';
+        const tc = (await cells[3].innerText()).trim();
+        const name = (await cells[4].innerText()).trim();
+        const statusText = (await cells[5].innerText()).trim().toLowerCase();
+        if (!tc || tc.length < 10) continue;
+        if (recordId.toLowerCase().includes('kay') || tc.toLowerCase().includes('kimlik')) continue;
+        const downloadLink = row.locator("a[href*='PdfRaporGoster'], a[href*='GetPdfRapor']").first();
+        const hasDownload = (await downloadLink.count()) > 0;
+        if (hasDownload) {
+          const href = await downloadLink.getAttribute('href');
+          const cleanTc = sanitizeFilenamePart(tc);
+          const cleanRecordId = sanitizeFilenamePart(recordId);
+          const pdfFileName = `${cleanTc}_${cleanRecordId}.pdf`;
+          const filePath = path.join(pdfDir, pdfFileName);
+          const webPdfPath = `/uploads/pdfs/${pdfFileName}`;
+          const existingSize = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
+          const hasExistingPdf = existingSize > 1000;
+          const isTarget = Boolean(targetTcs && targetTcs.includes(tc));
+          const isCompleted = statusText.includes('bitmi');
+          // Tamamlanmış PDF zaten varsa ve hedef değilse tekrar indirme
+          if (hasExistingPdf && !isTarget) {
             results.push({
               tcNo: tc,
               fullName: name,
@@ -182,23 +155,44 @@ export const runVetaScraper = async (
               institutionType: 'VETA'
             });
             processed++;
+            continue;
           }
-        } catch (downloadErr) {
-          console.error(`[Scraper:VETA] Download error for ${tc}:`, downloadErr);
-        }
-      } else {
-        // Pending without download link - add if target TC or today's record
-        const todayStr = formatDate(new Date());
-        if ((targetTcs && targetTcs.includes(tc)) || (dateStr && dateStr.includes(todayStr))) {
-          results.push({
-            tcNo: tc,
-            fullName: name,
-            protocolId: recordId,
-            date: dateStr,
-            company: company,
-            status: 'AWAITING_RESULT',
-            institutionType: 'VETA'
-          });
+          // PDF indir
+          try {
+            const downloadPromise = page.waitForEvent('download', { timeout: 30000 }).catch(() => null);
+            await downloadLink.click();
+            const download = await downloadPromise;
+            if (download) {
+              await download.saveAs(filePath);
+            } else if (href) {
+              const fullUrl = new URL(href, targetUrl).toString();
+              const cookies = await context.cookies();
+              const cookieHeader = cookies.map(c => `${c.name}=${c.value}`).join('; ');
+              const fetch = require('node-fetch');
+              const res = await fetch(fullUrl, { headers: { Cookie: cookieHeader } });
+              const buf = await res.buffer();
+              if (buf && buf.length > 1000) {
+                if (buf.length > existingSize || isCompleted || !hasExistingPdf) {
+                  fs.writeFileSync(filePath, buf);
+                }
+              }
+            }
+            if (fs.existsSync(filePath) && fs.statSync(filePath).size > 1000) {
+              results.push({
+                tcNo: tc,
+                fullName: name,
+                protocolId: recordId,
+                date: dateStr,
+                company: company,
+                status: isCompleted ? 'COMPLETED' : 'PARTIAL',
+                pdfPath: webPdfPath,
+                institutionType: 'VETA'
+              });
+              processed++;
+            }
+          } catch (downloadErr) {
+            console.error(`[Scraper:VETA] Download error for ${tc}:`, downloadErr);
+          }
         }
       }
     }
@@ -207,8 +201,6 @@ export const runVetaScraper = async (
   } finally {
     await browser.close();
   }
-
-  console.log(`[Scraper:VETA] Finished. Total results scraped: ${results.length}`);
   return results;
 };
 

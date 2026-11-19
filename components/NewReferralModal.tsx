@@ -153,7 +153,8 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
   // Validation
   const isStep1Valid = useMemo(() => {
     const hasName = fullName.trim().length >= 2;
-    const hasTc = tcNo.trim().length === 11;
+    const cleanTc = tcNo.trim();
+    const hasTc = cleanTc.length === 11 && !cleanTc.startsWith('0');
 
     // Dışarıdan gelen kayıtta sadece isim ve TC yeterlidir (ücret, sevk evrağı ve mesaj yok)
     if (isExternalRecord) {
@@ -617,8 +618,23 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                       
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="text-[10px] uppercase font-bold text-slate-500 mb-1 block ml-1">TC Kimlik <span className="text-red-500">*</span></label>
-                          <input maxLength={11} value={tcNo} onChange={e => setTcNo(e.target.value.replace(/\D/g,''))} className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-base focus:border-emerald-500 outline-none placeholder-slate-600" placeholder="11 Haneli" />
+                          <label className="text-[10px] uppercase font-bold text-slate-500 mb-1 block ml-1">
+                            TC Kimlik <span className="text-red-500">*</span>
+                          </label>
+                          <input 
+                            maxLength={11} 
+                            value={tcNo} 
+                            onChange={e => setTcNo(e.target.value.replace(/\D/g,''))} 
+                            className={`w-full px-3 py-2 bg-slate-950 border rounded-lg text-white text-base focus:border-emerald-500 outline-none placeholder-slate-600 ${
+                              tcNo.startsWith('0') ? 'border-red-500' : 'border-slate-700'
+                            }`} 
+                            placeholder="11 Haneli" 
+                          />
+                          {tcNo.startsWith('0') && (
+                            <p className="text-[10px] text-red-400 mt-1 font-semibold">
+                              T.C. Kimlik No 0 ile başlayamaz (Telefon girmeyiniz).
+                            </p>
+                          )}
                         </div>
                         <div>
                           <label className="text-[10px] uppercase font-bold text-slate-500 mb-1 block ml-1">Doğum Tarihi <span className="text-red-500">*</span></label>
@@ -1030,8 +1046,23 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                       
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="text-[10px] uppercase font-bold text-slate-500 mb-1 block ml-1">TC Kimlik <span className="text-red-500">*</span></label>
-                      <input maxLength={11} value={tcNo} onChange={e => setTcNo(e.target.value.replace(/\D/g,''))} className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white text-sm focus:border-emerald-500 outline-none placeholder-slate-600" placeholder="11 Haneli" />
+                      <label className="text-[10px] uppercase font-bold text-slate-500 mb-1 block ml-1">
+                        TC Kimlik <span className="text-red-500">*</span>
+                      </label>
+                      <input 
+                        maxLength={11} 
+                        value={tcNo} 
+                        onChange={e => setTcNo(e.target.value.replace(/\D/g,''))} 
+                        className={`w-full px-3 py-2 bg-slate-950 border rounded-lg text-white text-sm focus:border-emerald-500 outline-none placeholder-slate-600 ${
+                          tcNo.startsWith('0') ? 'border-red-500' : 'border-slate-700'
+                        }`} 
+                        placeholder="11 Haneli" 
+                      />
+                      {tcNo.startsWith('0') && (
+                        <p className="text-[10px] text-red-400 mt-1 font-semibold">
+                          T.C. Kimlik No 0 ile başlayamaz (Telefon girmeyiniz).
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label className="text-[10px] uppercase font-bold text-slate-500 mb-1 block ml-1">Doğum Tarihi <span className="text-red-500">*</span></label>

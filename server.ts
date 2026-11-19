@@ -2172,24 +2172,72 @@ app.get('/api/public/test-scrape/:instId', authMiddleware, async (req, res) => {
         freshDb.referrals = freshDb.referrals || [];
 
         for (const rec of scrapedRecords) {
+            // 1. Önce TC ve Kurum ID ile eşleştir
             let ref = freshDb.referrals.find((r: any) => 
-                r.employee?.tcNo === rec.tcNo && 
+                String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim() && 
                 r.targetInstitutionId === instId && 
-                (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || !r.resultPdfPath)
+                (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || r.status === 'PARTIAL' || !r.resultPdfPath)
             ) || freshDb.referrals.find((r: any) => 
-                r.employee?.tcNo === rec.tcNo && r.targetInstitutionId === instId
+                String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim() && r.targetInstitutionId === instId
             );
+
+            // 2. TC uyuşmazsa (telefon no, 11111111111 veya yazım hatası): İSİM + KURUM ile eşleştir
+            if (!ref && rec.fullName) {
+                const normName = (s: string) => (s || '').toLowerCase()
+                    .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's')
+                    .replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
+                    .replace(/[^a-z0-9]/g, '');
+                const targetNorm = normName(rec.fullName);
+                if (targetNorm.length >= 4) {
+                    ref = freshDb.referrals.find((r: any) => {
+                        if (r.targetInstitutionId !== instId) return false;
+                        if (r.resultPdfPath && r.status === 'COMPLETED') return false;
+                        return normName(r.employee?.fullName) === targetNorm;
+                    });
+                    if (ref) {
+                        console.log(`[Scraper-Match] İsim eşleşti: "${rec.fullName}" (Ref: ${ref.id}). Eski TC: "${ref.employee?.tcNo}" -> Doğrulanan TC: "${rec.tcNo}"`);
+                        // Eski TC aslında telefon numarasıysa, telefon alanına aktar
+                        if (ref.employee?.tcNo && ref.employee.tcNo.startsWith('05') && !ref.employee.phone) {
+                            ref.employee.phone = ref.employee.tcNo;
+                        }
+                        if (ref.employee) {
+                            ref.employee.tcNo = rec.tcNo;
+                        }
+                    }
+                }
+            }
+
             if (ref) {
                 if (rec.pdfPath) {
                     ref.resultPdfPath = rec.pdfPath;
-                    ref.status = 'COMPLETED';
-                    ref.completedExams = ref.exams || [];
-                    ref.pendingExams = [];
+                    if (rec.status === 'COMPLETED') {
+                        ref.status = 'COMPLETED';
+                        ref.completedExams = ref.exams || ['Sağlık Tetkikleri'];
+                        ref.pendingExams = [];
+                    } else if (rec.status === 'PARTIAL') {
+                        ref.status = 'PARTIAL'; // Kısmi ise PARTIAL bırak ki sonraki taramada güncel PDF çekilsin
+                    } else {
+                        ref.status = 'COMPLETED';
+                        ref.completedExams = ref.exams || ['Sağlık Tetkikleri'];
+                        ref.pendingExams = [];
+                    }
                 } else {
                     ref.status = rec.status || 'AWAITING_RESULT';
                 }
                 ref.lastCheckedAt = new Date().toISOString();
                 updatedCount++;
+
+                // Daha önce bu kişi için açılmış mükerrer sahipsiz dış kayıt varsa temizle
+                const dupIdx = freshDb.referrals.findIndex((r: any) => 
+                    r.id !== ref.id &&
+                    Boolean(r.isExternalRecord) &&
+                    r.targetInstitutionId === instId &&
+                    String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim()
+                );
+                if (dupIdx !== -1) {
+                    console.log(`[Scraper-Match] Mükerrer dış kayıt silindi: ${freshDb.referrals[dupIdx].id}`);
+                    freshDb.referrals.splice(dupIdx, 1);
+                }
             } else if (rec.status && rec.tcNo) {
                 const newId = Math.random().toString(36).substr(2, 9);
                 const companyName = (rec.company && rec.company !== 'C1') 
@@ -2207,7 +2255,7 @@ app.get('/api/public/test-scrape/:instId', authMiddleware, async (req, res) => {
                     exams: ['Sağlık Tetkikleri'],
                     completedExams: rec.pdfPath ? ['Sağlık Tetkikleri'] : [],
                     pendingExams: rec.pdfPath ? [] : ['Sağlık Tetkikleri'],
-                    status: rec.pdfPath ? 'COMPLETED' : 'AWAITING_RESULT',
+                    status: rec.pdfPath ? (rec.status === 'PARTIAL' ? 'PARTIAL' : 'COMPLETED') : 'AWAITING_RESULT',
                     referralDate: parseDateToIso(rec.date),
                     targetInstitutionId: instId,
                     resultPdfPath: rec.pdfPath || null,
@@ -2287,25 +2335,75 @@ cron.schedule('*/10 * * * *', async () => {
                 const freshDb = readData();
                 freshDb.referrals = freshDb.referrals || [];
                 let changed = false;
-                scrapedRecords.forEach((rec: any) => {
-                    const ref = freshDb.referrals.find((r: any) => 
-                        r.employee?.tcNo === rec.tcNo && 
+                for (const rec of scrapedRecords) {
+                    // 1. Önce TC ve Kurum ID ile eşleştir
+                    let ref = freshDb.referrals.find((r: any) => 
+                        String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim() && 
                         r.targetInstitutionId === inst.id && 
-                        (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || !r.resultPdfPath)
+                        (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || r.status === 'PARTIAL' || !r.resultPdfPath)
                     ) || freshDb.referrals.find((r: any) => 
-                        r.employee?.tcNo === rec.tcNo && r.targetInstitutionId === inst.id
+                        String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim() && r.targetInstitutionId === inst.id
                     );
+
+                    // 2. TC uyuşmazsa (telefon no, 11111111111 veya yazım hatası): İSİM + KURUM ile eşleştir
+                    if (!ref && rec.fullName) {
+                        const normName = (s: string) => (s || '').toLowerCase()
+                            .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's')
+                            .replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
+                            .replace(/[^a-z0-9]/g, '');
+                        const targetNorm = normName(rec.fullName);
+                        if (targetNorm.length >= 4) {
+                            ref = freshDb.referrals.find((r: any) => {
+                                if (r.targetInstitutionId !== inst.id) return false;
+                                if (r.resultPdfPath && r.status === 'COMPLETED') return false;
+                                return normName(r.employee?.fullName) === targetNorm;
+                            });
+                            if (ref) {
+                                console.log(`[Scraper-Match][CRON] İsim eşleşti: "${rec.fullName}" (Ref: ${ref.id}). Eski TC: "${ref.employee?.tcNo}" -> Doğrulanan TC: "${rec.tcNo}"`);
+                                // Eski TC aslında telefon numarasıysa, telefon alanına aktar
+                                if (ref.employee?.tcNo && ref.employee.tcNo.startsWith('05') && !ref.employee.phone) {
+                                    ref.employee.phone = ref.employee.tcNo;
+                                }
+                                if (ref.employee) {
+                                    ref.employee.tcNo = rec.tcNo;
+                                }
+                                changed = true;
+                            }
+                        }
+                    }
+
                     if (ref) {
                         if (rec.pdfPath) {
                             ref.resultPdfPath = rec.pdfPath;
-                            ref.status = 'COMPLETED';
-                            ref.completedExams = ref.exams || [];
-                            ref.pendingExams = [];
+                            if (rec.status === 'COMPLETED') {
+                                ref.status = 'COMPLETED';
+                                ref.completedExams = ref.exams || ['Sağlık Tetkikleri'];
+                                ref.pendingExams = [];
+                            } else if (rec.status === 'PARTIAL') {
+                                ref.status = 'PARTIAL'; // Kısmi ise PARTIAL bırak ki sonraki taramada güncel PDF çekilsin
+                            } else {
+                                ref.status = 'COMPLETED';
+                                ref.completedExams = ref.exams || ['Sağlık Tetkikleri'];
+                                ref.pendingExams = [];
+                            }
                         } else {
                             ref.status = rec.status || 'AWAITING_RESULT';
                         }
                         ref.lastCheckedAt = new Date().toISOString();
                         changed = true;
+
+                        // Daha önce bu kişi için açılmış mükerrer sahipsiz dış kayıt varsa temizle
+                        const dupIdx = freshDb.referrals.findIndex((r: any) => 
+                            r.id !== ref.id &&
+                            Boolean(r.isExternalRecord) &&
+                            r.targetInstitutionId === inst.id &&
+                            String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim()
+                        );
+                        if (dupIdx !== -1) {
+                            console.log(`[Scraper-Match][CRON] Mükerrer dış kayıt silindi: ${freshDb.referrals[dupIdx].id}`);
+                            freshDb.referrals.splice(dupIdx, 1);
+                            changed = true;
+                        }
                     } else if (rec.status && rec.tcNo) {
                         const newId = Math.random().toString(36).substr(2, 9);
                         const companyName = (rec.company && rec.company !== 'C1') 
@@ -2323,7 +2421,7 @@ cron.schedule('*/10 * * * *', async () => {
                             exams: ['Sağlık Tetkikleri'],
                             completedExams: rec.pdfPath ? ['Sağlık Tetkikleri'] : [],
                             pendingExams: rec.pdfPath ? [] : ['Sağlık Tetkikleri'],
-                            status: rec.pdfPath ? 'COMPLETED' : 'AWAITING_RESULT',
+                            status: rec.pdfPath ? (rec.status === 'PARTIAL' ? 'PARTIAL' : 'COMPLETED') : 'AWAITING_RESULT',
                             referralDate: parseDateToIso(rec.date),
                             targetInstitutionId: inst.id,
                             resultPdfPath: rec.pdfPath || null,
@@ -2334,7 +2432,7 @@ cron.schedule('*/10 * * * *', async () => {
                         });
                         changed = true;
                     }
-                });
+                }
                 if (changed) writeData(freshDb);
             }
         }
