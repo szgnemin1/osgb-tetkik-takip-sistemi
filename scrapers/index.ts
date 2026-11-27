@@ -101,20 +101,25 @@ export const runVetaScraper = async (
     await page.waitForLoadState('networkidle', { timeout: 60000 });
     // Grid'in yüklenmesini bekle
     await page.waitForSelector('table tbody tr', { timeout: 15000 }).catch(() => null);
-    // DevExtreme sayfalarını tespit et
-    const pageButtons = await page.locator('.dx-page').all();
-    const totalPages = Math.max(1, pageButtons.length);
-    let processed = 0;
-    for (let p = 0; p < totalPages; p++) {
-      if (processed >= limit) break;
-      if (p > 0) {
-        const pageBtn = page.locator('.dx-page').nth(p);
-        if (await pageBtn.count() > 0) {
-          await pageBtn.click();
-          await page.waitForTimeout(1500);
-          await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => null);
+    
+    // DevExtreme DataGrid pageSize artırmayı dene (Varsa tek sayfada 500 yükle)
+    await page.evaluate(() => {
+      try {
+        const $ = (window as any).$;
+        if ($ && $('.dx-datagrid').length > 0) {
+          const grid = $('.dx-datagrid').dxDataGrid('instance');
+          if (grid) grid.pageSize(500);
         }
-      }
+      } catch (_) {}
+    });
+    await page.waitForTimeout(2000);
+    await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => null);
+
+    let processed = 0;
+    let pageNum = 1;
+    let hasMorePages = true;
+
+    while (hasMorePages && processed < limit) {
       const rows = await page.locator('table tbody tr').all();
       for (let i = 0; i < rows.length; i++) {
         if (processed >= limit) break;
@@ -172,7 +177,7 @@ export const runVetaScraper = async (
               const res = await fetch(fullUrl, { headers: { Cookie: cookieHeader } });
               const buf = await res.buffer();
               if (buf && buf.length > 1000) {
-                if (buf.length > existingSize || isCompleted || !hasExistingPdf) {
+                if (buf.length >= existingSize || isCompleted || !hasExistingPdf) {
                   fs.writeFileSync(filePath, buf);
                 }
               }
@@ -194,6 +199,24 @@ export const runVetaScraper = async (
             console.error(`[Scraper:VETA] Download error for ${tc}:`, downloadErr);
           }
         }
+      }
+
+      // DevExtreme sonraki sayfa kontrolü
+      if (processed >= limit) break;
+      const nextBtn = page.locator('.dx-navigate-button.dx-next-button, .dx-page-next');
+      if (await nextBtn.count() > 0) {
+        const nextClass = (await nextBtn.getAttribute('class')) || '';
+        if (nextClass.includes('dx-button-disable') || nextClass.includes('dx-state-disabled')) {
+          hasMorePages = false;
+        } else {
+          await nextBtn.click();
+          await page.waitForTimeout(1500);
+          await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => null);
+          pageNum++;
+          if (pageNum > 25) break; // Maksimum 25 sayfa
+        }
+      } else {
+        hasMorePages = false;
       }
     }
   } catch (err) {
@@ -319,9 +342,12 @@ export const runInfomedScraper = async (
       const filePath = path.join(pdfDir, pdfFileName);
       const webPdfPath = `/uploads/pdfs/${pdfFileName}`;
 
-      // Eğer PDF dosyası zaten diskte mevcutsa ve geçerliyse, tekrar indirme yapmadan direkt ekle
-      const hasExistingPdf = fs.existsSync(filePath) && fs.statSync(filePath).size > 1000;
-      if (hasExistingPdf) {
+      const existingSize = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
+      const hasExistingPdf = existingSize > 1000;
+      const isTarget = Boolean(targetTcs && targetTcs.includes(rec.tcNo));
+
+      // Eğer hedef hasta DEĞİLSE ve dosya diskte zaten varsa, tekrar indirmeden atla
+      if (hasExistingPdf && !isTarget) {
         results.push({
           tcNo: rec.tcNo,
           fullName: rec.fullName,
@@ -355,17 +381,23 @@ export const runInfomedScraper = async (
           const isZip = buf.slice(0, 2).toString('utf-8') === 'PK';
           const isPdf = buf.slice(0, 5).toString('utf-8').startsWith('%PDF');
 
+          let newPdfBuf: Buffer | null = null;
           if (isZip) {
             const zip = new AdmZip(buf);
             const zipEntries = zip.getEntries();
             const pdfEntry = zipEntries.find((entry: any) => entry.entryName.toLowerCase().endsWith('.pdf'));
             if (pdfEntry) {
-              fs.writeFileSync(filePath, pdfEntry.getData());
-              console.log(`[Scraper:INFOMED] Saved extracted PDF for ${rec.fullName} (${rec.tcNo}): ${filePath}`);
+              newPdfBuf = pdfEntry.getData();
             }
           } else if (isPdf) {
-            fs.writeFileSync(filePath, buf);
-            console.log(`[Scraper:INFOMED] Saved direct PDF for ${rec.fullName} (${rec.tcNo}): ${filePath}`);
+            newPdfBuf = buf;
+          }
+
+          if (newPdfBuf && newPdfBuf.length > 1000) {
+            if (newPdfBuf.length >= existingSize || isCompleted || !hasExistingPdf) {
+              fs.writeFileSync(filePath, newPdfBuf);
+              console.log(`[Scraper:INFOMED] Saved PDF for ${rec.fullName} (${rec.tcNo}): ${filePath}`);
+            }
           }
         }
 

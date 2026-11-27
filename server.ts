@@ -2025,7 +2025,7 @@ const companyAuthMiddleware = (req: express.Request, res: express.Response, next
     }
 };
 
-app.get('/api/public/company-list', authMiddleware, (req, res) => {
+app.get('/api/public/company-list', publicLoginLimiter, (req, res) => {
     const db = readData();
     const companies = (db.companies || [])
         .filter((c: any) => Boolean(c.portalPassword && c.portalPassword.trim()))
@@ -2311,7 +2311,7 @@ cron.schedule('*/10 * * * *', async () => {
     console.log('[CRON] Running Scrapers (every 10 mins) for all active institutions...');
     try {
         const db = readData();
-        const pendingReferrals = (db.referrals || []).filter((r: any) => r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || !r.resultPdfPath);
+        const pendingReferrals = (db.referrals || []).filter((r: any) => r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || r.status === 'PARTIAL' || !r.resultPdfPath);
         
         for (const inst of (db.institutions || [])) {
             if (!inst.portalType || inst.portalType === 'NONE') continue;
