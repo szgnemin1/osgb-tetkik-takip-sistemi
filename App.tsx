@@ -315,7 +315,7 @@ const App: React.FC = () => {
     if (shouldPrint && !referral.isExternalRecord) {
       setPrintingReferral(referral);
     }
-    setActiveTab('referrals');
+    setActiveTab('dashboard');
   };
 
   const handleEditReferral = (referral: Referral) => {

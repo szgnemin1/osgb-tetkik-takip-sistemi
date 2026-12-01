@@ -844,10 +844,6 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                         <span className="text-[10px] text-slate-500 uppercase font-bold">Toplam Sevk Bedeli</span>
                         <div className="text-2xl font-black text-white tracking-tight mt-0.5">₺{estimatedPrice.toLocaleString('tr-TR')}</div>
                       </div>
-                      <div className="text-right">
-                        <span className="text-[10px] text-slate-500 uppercase font-bold">Öngörülen Maliyet</span>
-                        <div className="text-sm font-bold text-slate-400 mt-1">₺{estimatedCost.toLocaleString('tr-TR')}</div>
-                      </div>
                     </div>
                   </div>
                 </div>
@@ -1306,7 +1302,6 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                 <div className="mb-4 pt-2 border-t border-slate-700/50 flex justify-between items-center">
                   <div>
                     <div className="text-lg font-black text-white tracking-tight">₺{estimatedPrice.toLocaleString('tr-TR')}</div>
-                    <div className="text-[9px] text-slate-500">Maliyet: ₺{estimatedCost.toLocaleString('tr-TR')}</div>
                   </div>
                   <button 
                     onClick={() => onClose()}

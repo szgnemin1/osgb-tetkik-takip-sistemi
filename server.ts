@@ -13,68 +13,8 @@ if (typeof fetch === 'undefined') {
 import express from "express";
 import path from "path";
 
-import makeWASocket, { DisconnectReason, useMultiFileAuthState } from '@whiskeysockets/baileys';
-import pino from 'pino';
-
-
-// --- WHATSAPP CLIENT SETUP ---
-let waReady = false;
-let waQr = '';
-let sock: any = null;
-
-let isConnecting = false;
-async function connectToWhatsApp() {
-  if (isConnecting) return;
-  isConnecting = true;
-  if (sock) {
-    try { sock.end(undefined); } catch (e) {}
-    sock = null;
-  }
-  try {
-    const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
-    sock = makeWASocket({
-      auth: state,
-      printQRInTerminal: true,
-      logger: pino({ level: 'silent' })
-    });
-
-    sock.ev.on('connection.update', (update: any) => {
-      const { connection, lastDisconnect, qr } = update;
-      if (qr) {
-        waQr = qr;
-      }
-      if (connection === 'close') {
-        const statusCode = lastDisconnect?.error?.output?.statusCode;
-        const isLoggedOut = statusCode === DisconnectReason.loggedOut;
-        isConnecting = false;
-        waReady = false;
-        waQr = '';
-        if (isLoggedOut) {
-          console.log('[WhatsApp] Session logged out from device. Cleaning auth_info_baileys and restarting for new QR...');
-          try {
-            fs.rmSync(path.join(process.cwd(), 'auth_info_baileys'), { recursive: true, force: true });
-          } catch (e) {}
-          setTimeout(() => connectToWhatsApp(), 3000);
-        } else {
-          setTimeout(() => connectToWhatsApp(), 10000);
-        }
-      } else if (connection === 'open') {
-        console.log('WhatsApp connection opened');
-        isConnecting = false;
-        waReady = true;
-        waQr = '';
-      }
-    });
-
-    sock.ev.on('creds.update', saveCreds);
-  } catch (err) {
-    isConnecting = false;
-    console.error('WhatsApp Error:', err);
-    setTimeout(() => connectToWhatsApp(), 15000);
-  }
-}
-
-connectToWhatsApp();
+// --- ORTAK WHATSAPP SERVİSİ (FATURA SİSTEMİ İLE TEK HAT KÖPRÜSÜ) ---
+const FATURA_API_URL = process.env.FATURA_API_URL || 'http://127.0.0.1:5000';
 
 
 import fs from "fs";
@@ -1243,19 +1183,38 @@ async function startServer() {
 
   app.post('/api/admin/request-otp', authMiddleware, async (req, res) => {
     try {
-      if (!waReady || !sock || !sock.user || !sock.user.id) {
+      // Fatura sistemindeki tekil WhatsApp durumunu sorgula
+      let statusData: { ready?: boolean; qr?: string; phone?: string | null } = {};
+      try {
+        const r = await fetch(`${FATURA_API_URL}/api/whatsapp/internal-status`);
+        statusData = await r.json();
+      } catch (e) {
+        console.warn('[Tetkik OTP] Fatura WhatsApp servisine ulaşılamadı:', e);
+      }
+
+      if (!statusData.ready || !statusData.phone) {
         return res.json({ success: true, fallback: true, message: 'WhatsApp bağlı olmadığı için ana sistem şifresiyle giriş yapabilirsiniz.' });
       }
 
       adminOTP = Math.floor(100000 + Math.random() * 900000).toString();
       otpExpiry = Date.now() + 5 * 60 * 1000; // 5 minutes
 
-      const ownJid = sock.user.id.split(':')[0] + '@s.whatsapp.net';
-      await sock.sendMessage(ownJid, {
-        text: '*OSGB Sistem Yönetici Paneli*\n\nGiriş şifreniz: *' + adminOTP + '*\n\nBu şifre 5 dakika geçerlidir.'
+      const sendRes = await fetch(`${FATURA_API_URL}/api/whatsapp/send-external`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          system: 'tetkik_admin_otp',
+          phone: statusData.phone,
+          message: '*OSGB Sistem Yönetici Paneli*\n\nGiriş şifreniz: *' + adminOTP + '*\n\nBu şifre 5 dakika geçerlidir.'
+        })
       });
 
-      res.json({ success: true, message: 'OTP gönderildi.' });
+      const sendJson: any = await sendRes.json();
+      if (sendJson && sendJson.success) {
+        res.json({ success: true, message: 'OTP gönderildi.' });
+      } else {
+        res.json({ success: true, fallback: true, message: 'WhatsApp üzerinden şifre gönderilemedi, ana sistem şifrenizi girebilirsiniz.' });
+      }
     } catch (err: any) {
       console.error('OTP send error:', err);
       res.json({ success: true, fallback: true, message: 'WhatsApp üzerinden şifre gönderilemedi, ana sistem şifrenizi girebilirsiniz.' });
@@ -1290,9 +1249,15 @@ async function startServer() {
     }
   });
 
-  // --- WHATSAPP ENDPOINTS ---
-  app.get("/api/whatsapp/status", authMiddleware, (req, res) => {
-    res.json({ ready: waReady, qr: waQr });
+  // --- WHATSAPP ENDPOINTS (FATURA SİSTEMİ TEK HAT KÖPRÜSÜ) ---
+  app.get("/api/whatsapp/status", authMiddleware, async (req, res) => {
+    try {
+      const r = await fetch(`${FATURA_API_URL}/api/whatsapp/internal-status`);
+      const data: any = await r.json();
+      res.json({ ready: !!data.ready, qr: data.qr || '' });
+    } catch (err) {
+      res.json({ ready: false, qr: '' });
+    }
   });
 
   app.post("/api/whatsapp/send", authMiddleware, async (req, res) => {
@@ -1301,51 +1266,30 @@ async function startServer() {
       if (!phone || !message) {
         return res.status(400).json({ success: false, error: "Telefon numarası ve mesaj metni gereklidir." });
       }
-      if (!waReady || !sock) {
-        console.warn("[WhatsApp Send] WhatsApp bağlı olmadığı için mesaj gönderilemedi.");
-        return res.status(503).json({ success: false, error: "WhatsApp bağlantısı aktif değil. Lütfen Ayarlar > WhatsApp sekmesinden QR kod okutun." });
-      }
 
-      let cleanPhone = String(phone).replace(/\D/g, "");
-      if (cleanPhone.startsWith("0")) {
-        cleanPhone = "90" + cleanPhone.substring(1);
-      } else if (!cleanPhone.startsWith("90") && cleanPhone.length === 10) {
-        cleanPhone = "90" + cleanPhone;
-      }
+      const r = await fetch(`${FATURA_API_URL}/api/whatsapp/send-external`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ system: 'tetkik', phone, message })
+      });
 
-      if (cleanPhone.length < 10) {
-        return res.status(400).json({ success: false, error: "Geçersiz telefon numarası formatı." });
+      const data: any = await r.json();
+      if (r.ok && data.success) {
+        res.json({ success: true });
+      } else {
+        res.status(r.status || 500).json({ success: false, error: data.error || "WhatsApp mesajı gönderilemedi." });
       }
-
-      const jid = `${cleanPhone}@s.whatsapp.net`;
-      await sock.sendMessage(jid, { text: String(message) });
-      console.log(`[WhatsApp] Mesaj başarıyla gönderildi -> ${jid}`);
-      res.json({ success: true });
     } catch (err: any) {
-      console.error("[WhatsApp] Mesaj gönderim hatası:", err);
-      res.status(500).json({ success: false, error: err.message || "WhatsApp mesajı gönderilemedi." });
+      console.error("[WhatsApp Proxy Send] Hata:", err);
+      res.status(500).json({ success: false, error: err.message || "WhatsApp servisine erişilemedi." });
     }
   });
 
   app.post("/api/whatsapp/logout", authMiddleware, async (req, res) => {
     try {
-      if (sock) {
-        try {
-          await sock.logout();
-        } catch (e) {}
-        try {
-          sock.end(undefined);
-        } catch (e) {}
-      }
-      try {
-        fs.rmSync(path.join(process.cwd(), 'auth_info_baileys'), { recursive: true, force: true });
-      } catch (e) {}
-      isConnecting = false;
-      waReady = false;
-      waQr = '';
-      sock = null;
-      connectToWhatsApp();
-      res.json({ success: true });
+      const r = await fetch(`${FATURA_API_URL}/api/whatsapp/internal-disconnect`, { method: 'POST' });
+      const data: any = await r.json();
+      res.json(data);
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
     }
