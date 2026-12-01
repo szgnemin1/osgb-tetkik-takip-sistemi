@@ -1186,7 +1186,7 @@ async function startServer() {
       // Fatura sistemindeki tekil WhatsApp durumunu sorgula
       let statusData: { ready?: boolean; qr?: string; phone?: string | null } = {};
       try {
-        const r = await fetch(`${FATURA_API_URL}/api/whatsapp/internal-status`);
+        const r = await fetch(`${FATURA_API_URL}/api/whatsapp/internal-status`, { signal: AbortSignal.timeout(5000) });
         statusData = await r.json();
       } catch (e) {
         console.warn('[Tetkik OTP] Fatura WhatsApp servisine ulaşılamadı:', e);
@@ -1202,6 +1202,7 @@ async function startServer() {
       const sendRes = await fetch(`${FATURA_API_URL}/api/whatsapp/send-external`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
           system: 'tetkik_admin_otp',
           phone: statusData.phone,
@@ -1252,7 +1253,7 @@ async function startServer() {
   // --- WHATSAPP ENDPOINTS (FATURA SİSTEMİ TEK HAT KÖPRÜSÜ) ---
   app.get("/api/whatsapp/status", authMiddleware, async (req, res) => {
     try {
-      const r = await fetch(`${FATURA_API_URL}/api/whatsapp/internal-status`);
+      const r = await fetch(`${FATURA_API_URL}/api/whatsapp/internal-status`, { signal: AbortSignal.timeout(5000) });
       const data: any = await r.json();
       res.json({ ready: !!data.ready, qr: data.qr || '' });
     } catch (err) {
@@ -1270,6 +1271,7 @@ async function startServer() {
       const r = await fetch(`${FATURA_API_URL}/api/whatsapp/send-external`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(15000),
         body: JSON.stringify({ system: 'tetkik', phone, message })
       });
 
@@ -1287,7 +1289,7 @@ async function startServer() {
 
   app.post("/api/whatsapp/logout", authMiddleware, async (req, res) => {
     try {
-      const r = await fetch(`${FATURA_API_URL}/api/whatsapp/internal-disconnect`, { method: 'POST' });
+      const r = await fetch(`${FATURA_API_URL}/api/whatsapp/internal-disconnect`, { method: 'POST', signal: AbortSignal.timeout(10000) });
       const data: any = await r.json();
       res.json(data);
     } catch (err: any) {
