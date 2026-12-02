@@ -1297,6 +1297,53 @@ async function startServer() {
     }
   });
 
+  // Fatura Sisteminden Gelen Sevk Çekme Köprüsü (Yalnızca Localhost - klasör yolu bağımsız)
+  app.get("/api/internal/referrals", (req, res) => {
+    const ip = String(req.socket?.remoteAddress || '');
+    const isLocal = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    if (!isLocal || req.headers['x-forwarded-for']) {
+      return res.status(403).json({ error: 'Yalnızca yerel servis erişimi.' });
+    }
+    try {
+      const data = readData();
+      res.json({ success: true, referrals: Array.isArray(data.referrals) ? data.referrals : [] });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // Fatura Sisteminden Gelen Firma Pasif/Aktif Senkronizasyonu (Yalnızca Localhost)
+  app.post("/api/internal/firm-passive-sync", (req, res) => {
+    const ip = String(req.socket?.remoteAddress || '');
+    const isLocal = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    if (!isLocal || req.headers['x-forwarded-for']) {
+      return res.status(403).json({ error: 'Yalnızca yerel servis erişimi.' });
+    }
+    try {
+      const { firmId, firmName, isPassive } = req.body;
+      const data = readData();
+      const companies = Array.isArray(data.companies) ? data.companies : [];
+      const norm = (s: string) => String(s || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
+      const targetName = norm(firmName);
+      let updated = 0;
+
+      for (const comp of companies) {
+        if ((firmId && String(comp.id) === String(firmId)) || (targetName && norm(comp.name) === targetName)) {
+          comp.isPassive = Boolean(isPassive);
+          updated++;
+        }
+      }
+
+      if (updated > 0) {
+        writeData(data, false);
+        console.log(`[Pasif Senkron] "${firmName}" Tetkik listesinde ${isPassive ? 'PASİF' : 'AKTİF'} yapıldı (${updated} kayıt).`);
+      }
+      res.json({ success: true, updated });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
   // --- DATA ENDPOINTS ---
   const ALLOWED_COLLECTIONS = new Set(['referrals', 'companies', 'exams', 'institutions', 'transactions', 'appSettings']);
 

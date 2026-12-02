@@ -233,7 +233,7 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
 
   // Search Filters
   const filteredCompanies = companies.filter(c => 
-    turkishIncludes(c.name, companySearchTerm)
+    !c.isPassive && turkishIncludes(c.name, companySearchTerm)
   );
 
   // Dropdown Click Outside

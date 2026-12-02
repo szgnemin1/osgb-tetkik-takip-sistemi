@@ -66,6 +66,7 @@ export interface Company {
   defaultPaymentMethod: 'CASH' | 'POS' | 'INVOICE'; // Firmanın varsayılan ödeme yöntemi (POS eklendi)
   forcedInstitutionId?: string; // Eğer varsa, bu firma sadece bu kuruma sevk edilebilir
   portalPassword?: string;      // Firma portalı giriş şifresi
+  isPassive?: boolean;          // Pasife alınan firmalar yeni sevk ekranında görünmez
 }
 
 export interface Employee {
