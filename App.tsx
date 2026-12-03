@@ -189,7 +189,8 @@ const App: React.FC = () => {
 
   // Handlers
   const handleSaveReferral = async (referral: Referral, shouldPrint: boolean = false) => {
-    await saveReferralToDb(referral);
+    try {
+      await saveReferralToDb(referral);
 
     if (referral.targetInstitutionId) {
       const inst = institutions.find(i => i.id === referral.targetInstitutionId);
@@ -309,13 +310,16 @@ const App: React.FC = () => {
 
 
     
-    setEditingReferral(null);
-    await reloadData();
-    
-    if (shouldPrint && !referral.isExternalRecord) {
-      setPrintingReferral(referral);
+      if (shouldPrint && !referral.isExternalRecord) {
+        setPrintingReferral(referral);
+      }
+      await reloadData();
+    } catch (err) {
+      console.error('Sevk kayıt sonrası işlem hatası:', err);
+    } finally {
+      setEditingReferral(null);
+      setActiveTab('dashboard');
     }
-    setActiveTab('dashboard');
   };
 
   const handleEditReferral = (referral: Referral) => {
