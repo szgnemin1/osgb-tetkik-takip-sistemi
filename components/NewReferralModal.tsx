@@ -7,6 +7,7 @@
  * the Free Software Foundation, either version 3 of the License.
  */
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { validateTcKimlik } from '../utils/tcValidator';
 import { ArrowLeft, ArrowRight, Building2, User, Stethoscope, ShieldCheck, Receipt, Save, Search, Check, ChevronDown, X, MapPin, AlertCircle, CreditCard, Banknote, Trash2 } from 'lucide-react';
 import { Referral, Status, Company, HazardClass, ExamDefinition, MedicalInstitution, AppSettings, turkishIncludes } from '../types';
 
@@ -151,10 +152,11 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
   // --- LOGIC & EFFECTS ---
 
   // Validation
+  const tcValidation = useMemo(() => validateTcKimlik(tcNo), [tcNo]);
+
   const isStep1Valid = useMemo(() => {
     const hasName = fullName.trim().length >= 2;
-    const cleanTc = tcNo.trim();
-    const hasTc = cleanTc.length === 11 && !cleanTc.startsWith('0');
+    const hasTc = tcValidation.valid;
 
     // Dışarıdan gelen kayıtta sadece isim ve TC yeterlidir (ücret, sevk evrağı ve mesaj yok)
     if (isExternalRecord) {
@@ -172,7 +174,7 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
     }
 
     return hasName && hasTc && hasBirthDate && hasPhone && hasCompany;
-  }, [fullName, tcNo, birthDate, phone, selectedCompanyData, initialData, companySearchTerm, isExternalRecord]);
+  }, [fullName, tcValidation.valid, birthDate, phone, selectedCompanyData, initialData, companySearchTerm, isExternalRecord]);
 
   const isStep2Valid = useMemo(() => {
     if (isExternalRecord) return true;
@@ -618,21 +620,37 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                       
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="text-[10px] uppercase font-bold text-slate-500 mb-1 block ml-1">
-                            TC Kimlik <span className="text-red-500">*</span>
-                          </label>
+                          <div className="flex items-center justify-between mb-1 ml-1">
+                            <label className="text-[10px] uppercase font-bold text-slate-500">
+                              TC Kimlik <span className="text-red-500">*</span>
+                            </label>
+                            {(tcNo.startsWith('0') || (tcNo.length === 11 && !tcValidation.valid)) && (
+                              <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-black tracking-wide shadow-[0_0_12px_rgba(239,68,68,0.9)] animate-pulse">
+                                TC HATALI
+                              </span>
+                            )}
+                            {tcValidation.valid && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-600/90 text-white text-[9px] font-bold">
+                                ✓ GEÇERLİ
+                              </span>
+                            )}
+                          </div>
                           <input 
                             maxLength={11} 
                             value={tcNo} 
                             onChange={e => setTcNo(e.target.value.replace(/\D/g,''))} 
-                            className={`w-full px-3 py-2 bg-slate-950 border rounded-lg text-white text-base focus:border-emerald-500 outline-none placeholder-slate-600 ${
-                              tcNo.startsWith('0') ? 'border-red-500' : 'border-slate-700'
+                            className={`w-full px-3 py-2 bg-slate-950 border-2 rounded-lg text-white text-base font-mono tracking-wider outline-none placeholder-slate-600 transition-all duration-200 ${
+                              tcNo.startsWith('0') || (tcNo.length === 11 && !tcValidation.valid)
+                                ? 'border-red-500 ring-4 ring-red-500/40 shadow-[0_0_24px_rgba(239,68,68,0.85)] bg-red-950/30 text-red-100'
+                                : tcValidation.valid
+                                ? 'border-emerald-500 ring-2 ring-emerald-500/30 shadow-[0_0_14px_rgba(16,185,129,0.45)]'
+                                : 'border-slate-700 focus:border-emerald-500'
                             }`} 
                             placeholder="11 Haneli" 
                           />
-                          {tcNo.startsWith('0') && (
-                            <p className="text-[10px] text-red-400 mt-1 font-semibold">
-                              T.C. Kimlik No 0 ile başlayamaz (Telefon girmeyiniz).
+                          {(tcNo.startsWith('0') || (tcNo.length === 11 && !tcValidation.valid)) && (
+                            <p className="text-[10px] text-red-400 mt-1.5 font-semibold">
+                              {tcValidation.reason}
                             </p>
                           )}
                         </div>
@@ -1042,21 +1060,37 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                       
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="text-[10px] uppercase font-bold text-slate-500 mb-1 block ml-1">
-                        TC Kimlik <span className="text-red-500">*</span>
-                      </label>
+                      <div className="flex items-center justify-between mb-1 ml-1">
+                        <label className="text-[10px] uppercase font-bold text-slate-500">
+                          TC Kimlik <span className="text-red-500">*</span>
+                        </label>
+                        {(tcNo.startsWith('0') || (tcNo.length === 11 && !tcValidation.valid)) && (
+                          <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-black tracking-wide shadow-[0_0_12px_rgba(239,68,68,0.9)] animate-pulse">
+                            TC HATALI
+                          </span>
+                        )}
+                        {tcValidation.valid && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-600/90 text-white text-[9px] font-bold">
+                            ✓ GEÇERLİ
+                          </span>
+                        )}
+                      </div>
                       <input 
                         maxLength={11} 
                         value={tcNo} 
                         onChange={e => setTcNo(e.target.value.replace(/\D/g,''))} 
-                        className={`w-full px-3 py-2 bg-slate-950 border rounded-lg text-white text-sm focus:border-emerald-500 outline-none placeholder-slate-600 ${
-                          tcNo.startsWith('0') ? 'border-red-500' : 'border-slate-700'
+                        className={`w-full px-3 py-2 bg-slate-950 border-2 rounded-lg text-white text-sm font-mono tracking-wider outline-none placeholder-slate-600 transition-all duration-200 ${
+                          tcNo.startsWith('0') || (tcNo.length === 11 && !tcValidation.valid)
+                            ? 'border-red-500 ring-4 ring-red-500/40 shadow-[0_0_24px_rgba(239,68,68,0.85)] bg-red-950/30 text-red-100'
+                            : tcValidation.valid
+                            ? 'border-emerald-500 ring-2 ring-emerald-500/30 shadow-[0_0_14px_rgba(16,185,129,0.45)]'
+                            : 'border-slate-700 focus:border-emerald-500'
                         }`} 
                         placeholder="11 Haneli" 
                       />
-                      {tcNo.startsWith('0') && (
-                        <p className="text-[10px] text-red-400 mt-1 font-semibold">
-                          T.C. Kimlik No 0 ile başlayamaz (Telefon girmeyiniz).
+                      {(tcNo.startsWith('0') || (tcNo.length === 11 && !tcValidation.valid)) && (
+                        <p className="text-[10px] text-red-400 mt-1.5 font-semibold">
+                          {tcValidation.reason}
                         </p>
                       )}
                     </div>

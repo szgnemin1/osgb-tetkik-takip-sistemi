@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { validateTcKimlik } from '../utils/tcValidator';
 import { 
   X, 
   Upload, 
@@ -201,9 +202,10 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
         rawExamsVal = '';
       }
 
-      // T.C. Kimlik Temizle ve Doğrula
+      // T.C. Kimlik Temizle ve Doğrula (11 hane + resmi kontrol basamağı algoritması)
       const cleanTc = tcVal.replace(/\s+/g, '');
-      const isTcValid = /^[0-9]{11}$/.test(cleanTc);
+      const tcCheck = cleanTc ? validateTcKimlik(cleanTc) : { valid: true };
+      const isTcValid = tcCheck.valid;
 
       // Tetkikleri Ayıkla ve Eşleştir (koda yazılan akıllı eşleştirici)
       const matchedNames: string[] = [];
@@ -240,7 +242,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
 
       const rowErrors: string[] = [];
       if (!nameVal) rowErrors.push('İsim alanı boş olamaz.');
-      if (cleanTc && !isTcValid) rowErrors.push('Geçersiz T.C. Kimlik numarası (11 haneli sayı olmalıdır).');
+      if (cleanTc && !isTcValid) rowErrors.push(tcCheck.reason || 'Geçersiz T.C. Kimlik numarası.');
 
       rows.push({
         rowId: `row-${index}-${Math.random().toString(36).substr(2, 5)}`,
