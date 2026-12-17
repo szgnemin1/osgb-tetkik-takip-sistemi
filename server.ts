@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) <m.e.sezgin04@gmail.com>. Lisans: PolyForm Noncommercial 1.0.0 — Kaynak kod açıktır; yazılı izin olmadan satılamaz, ticari amaçla kullanılamaz veya ücretli bir sisteme dahil edilemez. */
 // Fetch polyfill for older Node versions (Windows Server 2012)
 if (typeof fetch === 'undefined') {
   global.fetch = require('node-fetch');
@@ -15,6 +16,7 @@ import path from "path";
 
 // --- ORTAK WHATSAPP SERVİSİ (FATURA SİSTEMİ İLE TEK HAT KÖPRÜSÜ) ---
 const FATURA_API_URL = process.env.FATURA_API_URL || 'http://127.0.0.1:5000';
+const SERTIFIKA_API_URL = process.env.SERTIFIKA_API_URL || 'http://127.0.0.1:3000';
 
 
 import fs from "fs";
@@ -26,6 +28,7 @@ import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import * as XLSX from "xlsx";
 import crypto from "crypto";
+import { getHealthDataRetentionInfo, isOlderThanRetentionWindow, HEALTH_DATA_RETENTION_BUSINESS_DAYS, parseFlexibleDate } from "./utils/retention";
 
 try { require('dotenv').config(); } catch (_) {}
 
@@ -63,6 +66,104 @@ if (!fs.existsSync(DATA_FILE)) {
   // Generate hash for default password
   defaultData.appSettings.passwordHash = bcrypt.hashSync(DEFAULT_PASSWORD, 10);
   fs.writeFileSync(DATA_FILE, JSON.stringify(defaultData, null, 2), "utf8");
+}
+
+// --- SALİSELİ SİSTEM & İŞLEM LOG KAYDI (audit_logs.jsonl) ---
+const AUDIT_LOG_FILE = path.join(path.dirname(DATA_FILE), "audit_logs.jsonl");
+let auditWriteCounter = 0;
+
+function formatTrTimestampMs(dateInput?: string | number | Date): string {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  if (isNaN(d.getTime())) return new Date().toISOString();
+  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+function getAuditClientIp(req?: any): string {
+  if (!req) return "system";
+  const fwd = req.headers?.["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) return fwd.split(",")[0].trim();
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
+
+function summarizeRecord(collection: string, item: any): string {
+  if (!item || typeof item !== "object") return "-";
+  if (collection === "referrals") {
+    const name = item.employee?.fullName || "İsimsiz";
+    const tc = item.employee?.tcNo || "-";
+    const comp = item.employee?.company || "-";
+    const price = Number(item.totalPrice) || 0;
+    const pm = item.paymentMethod || "-";
+    return `${name} (TC: ${tc}) | Firma: ${comp} | Ödeme: ${pm} | Tutar: ${price} TL | Durum: ${item.status || "-"}`;
+  }
+  if (collection === "companies") {
+    return `${item.name || "-"} (Ödeme: ${item.defaultPaymentMethod || "-"}, Pasif: ${item.isPassive ? "Evet" : "Hayır"})`;
+  }
+  if (collection === "exams") {
+    return `${item.name || "-"} (Kod: ${item.code || "-"}, Fiyat: ${item.price ?? 0} TL)`;
+  }
+  if (collection === "institutions") {
+    return `${item.name || "-"} (Tel: ${item.phone || "-"})`;
+  }
+  if (collection === "transactions") {
+    return `${item.type || "-"} | ${item.amount ?? 0} TL | ${item.description || "-"}`;
+  }
+  return item.name || item.title || item.id || "-";
+}
+
+function appendAuditLog(entry: {
+  category: "CREATE" | "UPDATE" | "DELETE" | "CLICK" | "KEY" | "AUTH" | "WHATSAPP" | "SYSTEM";
+  action: string;
+  collection?: string;
+  target?: string;
+  details?: string;
+  ip?: string;
+  timestamp?: string;
+}) {
+  try {
+    const iso = entry.timestamp && !isNaN(new Date(entry.timestamp).getTime())
+      ? new Date(entry.timestamp).toISOString()
+      : new Date().toISOString();
+    const record = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      timestamp: iso,
+      formattedTime: formatTrTimestampMs(iso),
+      category: entry.category,
+      action: String(entry.action || "").slice(0, 200),
+      collection: entry.collection || "",
+      target: String(entry.target || "").slice(0, 200),
+      details: String(entry.details || "").slice(0, 800),
+      ip: entry.ip || "system"
+    };
+    fs.appendFileSync(AUDIT_LOG_FILE, JSON.stringify(record) + "\n", "utf8");
+    auditWriteCounter++;
+    // 500 yazmada bir boyutu kontrol et; 30.000 satırı geçerse son 25.000 kaydı tut
+    if (auditWriteCounter % 500 === 0 && fs.existsSync(AUDIT_LOG_FILE)) {
+      const lines = fs.readFileSync(AUDIT_LOG_FILE, "utf8").split("\n").filter(Boolean);
+      if (lines.length > 30000) {
+        fs.writeFileSync(AUDIT_LOG_FILE, lines.slice(-25000).join("\n") + "\n", "utf8");
+      }
+    }
+  } catch (e) {
+    console.error("[AuditLog] Yazma hatası:", e);
+  }
+}
+
+function readAuditLogs(): any[] {
+  try {
+    if (!fs.existsSync(AUDIT_LOG_FILE)) return [];
+    const raw = fs.readFileSync(AUDIT_LOG_FILE, "utf8");
+    const lines = raw.split("\n").filter(Boolean);
+    const out: any[] = [];
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        out.push(JSON.parse(lines[i]));
+      } catch (_) {}
+    }
+    return out;
+  } catch (_) {
+    return [];
+  }
 }
 
 function readData() {
@@ -878,8 +979,10 @@ async function startServer() {
     if (bcrypt.compareSync(password, currentHash)) {
       // Generate secure 12-hour token
       const token = jwt.sign({ role: "admin" }, JWT_SECRET, { expiresIn: '12h' });
+      appendAuditLog({ category: "AUTH", action: "Sisteme Giriş Yapıldı", details: "Başarılı oturum açma", ip: getAuditClientIp(req) });
       res.json({ token });
     } else {
+      appendAuditLog({ category: "AUTH", action: "Hatalı Giriş Denemesi", details: "Yanlış şifre girildi", ip: getAuditClientIp(req) });
       res.status(401).json({ error: "Yanlış Şifre" });
     }
   });
@@ -1297,6 +1400,125 @@ async function startServer() {
     }
   });
 
+  // Dahili Köprü: ProCertify Sertifika Sistemi Bekleme Listesi (4 Aşamalı İş Akışı)
+  app.get("/api/internal/certificate-queue", (req, res) => {
+    const remoteIp = String(req.socket?.remoteAddress || '');
+    const isLocal = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+    if (!isLocal || req.headers['x-forwarded-for']) {
+      return res.status(403).json({ error: 'Sadece yerel sunucu erişimine açıktır.' });
+    }
+    try {
+      const db = readData();
+      const companies = Array.isArray(db.companies) ? db.companies : [];
+      const companyById = new Map<string, any>(companies.map((c: any) => [c.id, c]));
+      const companyByName = new Map<string, any>(companies.map((c: any) => [String(c.name || '').trim().toLowerCase(), c]));
+
+      const referrals = Array.isArray(db.referrals) ? db.referrals : [];
+      const queue = referrals
+        .filter((r: any) => r && !r.isExternalRecord && r.status !== 'CANCELLED')
+        .map((r: any) => {
+          const compObj =
+            (r.companyId && companyById.get(r.companyId)) ||
+            (r.employee?.companyId && companyById.get(r.employee.companyId)) ||
+            companyByName.get(String(r.employee?.company || '').trim().toLowerCase()) ||
+            null;
+          const subUnitObj = compObj && Array.isArray(compObj.subUnits)
+            ? compObj.subUnits.find((su: any) =>
+                (r.subUnitId && su.id === r.subUnitId) ||
+                (r.subUnitName && String(su.name || '').trim().toLowerCase() === String(r.subUnitName).trim().toLowerCase())
+              ) || null
+            : null;
+
+          let queueStatus: 'WAITING_EXAMS' | 'WAITING_DOCTOR' | 'WAITING_CERTIFICATE' | 'COMPLETED' = 'WAITING_EXAMS';
+          if (r.certificateCompleted) {
+            queueStatus = 'COMPLETED';
+          } else if (r.doctorApproved) {
+            queueStatus = 'WAITING_CERTIFICATE';
+          } else if (r.status === 'COMPLETED' || Boolean(r.resultPdfPath)) {
+            queueStatus = 'WAITING_DOCTOR';
+          }
+
+          return {
+            referralId: r.id,
+            fullName: r.employee?.fullName || '',
+            tcNo: r.employee?.tcNo || '',
+            birthDate: r.employee?.birthDate || '',
+            phone: r.employee?.phone || '',
+            companyName: compObj?.name || r.employee?.company || '',
+            subUnitName: r.subUnitName || r.employee?.department || '',
+            companyId: r.companyId || compObj?.id || '',
+            hazardClass: subUnitObj?.hazardClass || compObj?.hazardClass || '',
+            doctorName: r.doctorName || subUnitObj?.assignedDoctor || compObj?.assignedDoctor || '',
+            specialistName: r.specialistName || subUnitObj?.assignedSpecialist || compObj?.assignedSpecialist || '',
+            referralDate: r.referralDate || '',
+            exams: Array.isArray(r.exams) ? r.exams : [],
+            examStatus: r.status || 'PENDING',
+            hasPdf: Boolean(r.resultPdfPath),
+            doctorApproved: Boolean(r.doctorApproved),
+            doctorApprovedAt: r.doctorApprovedAt || null,
+            certificateCompleted: Boolean(r.certificateCompleted),
+            certificateCompletedAt: r.certificateCompletedAt || null,
+            certificateSerialNos: Array.isArray(r.certificateSerialNos) ? r.certificateSerialNos : [],
+            queueStatus
+          };
+        })
+        .sort((a: any, b: any) => new Date(b.referralDate || 0).getTime() - new Date(a.referralDate || 0).getTime());
+
+      res.json({ success: true, queue });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Dahili Köprü: ProCertify Sertifika Kaydedildiğinde Statüyü 'Tamamlandı' Yap
+  app.post("/api/internal/certificate-complete", (req, res) => {
+    const remoteIp = String(req.socket?.remoteAddress || '');
+    const isLocal = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+    if (!isLocal || req.headers['x-forwarded-for']) {
+      return res.status(403).json({ error: 'Sadece yerel sunucu erişimine açıktır.' });
+    }
+    try {
+      const { referralId, tcNo, serialNos } = req.body || {};
+      if (!referralId && !tcNo) {
+        return res.status(400).json({ error: 'referralId veya tcNo gereklidir.' });
+      }
+      const db = readData();
+      const referrals = Array.isArray(db.referrals) ? db.referrals : [];
+      let target: any = null;
+      if (referralId) {
+        target = referrals.find((r: any) => r && r.id === referralId);
+      }
+      if (!target && tcNo) {
+        const cleanTc = String(tcNo).replace(/\D/g, '');
+        target = referrals
+          .filter((r: any) => r && !r.isExternalRecord && r.status !== 'CANCELLED' && String(r.employee?.tcNo || '').replace(/\D/g, '') === cleanTc)
+          .sort((a: any, b: any) => new Date(b.referralDate || 0).getTime() - new Date(a.referralDate || 0).getTime())[0];
+      }
+      if (!target) {
+        return res.status(404).json({ error: 'Eşleşen sevk kaydı bulunamadı.' });
+      }
+
+      target.certificateCompleted = true;
+      target.certificateCompletedAt = new Date().toISOString();
+      if (Array.isArray(serialNos) && serialNos.length > 0) {
+        const existing = Array.isArray(target.certificateSerialNos) ? target.certificateSerialNos : [];
+        target.certificateSerialNos = Array.from(new Set([...existing, ...serialNos]));
+      }
+      writeData(db);
+      appendAuditLog({
+        category: "UPDATE",
+        action: "Sertifika Tamamlandı (ProCertify)",
+        collection: "referrals",
+        target: target.id,
+        details: `${target.employee?.fullName || '-'} (TC: ${target.employee?.tcNo || '-'}) | Seri No: ${(target.certificateSerialNos || []).join(', ') || '-'}`,
+        ip: getAuditClientIp(req)
+      });
+      res.json({ success: true, referralId: target.id, queueStatus: 'COMPLETED' });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
   // Fatura Sisteminden Gelen Sevk Çekme Köprüsü (Yalnızca Localhost - klasör yolu bağımsız)
   app.get("/api/internal/referrals", (req, res) => {
     const ip = String(req.socket?.remoteAddress || '');
@@ -1309,6 +1531,556 @@ async function startServer() {
       res.json({ success: true, referrals: Array.isArray(data.referrals) ? data.referrals : [] });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // Fatura Sisteminden Gelen Tek Merkezli Firma Ekleme/Güncelleme Senkronizasyonu (Yalnızca Localhost)
+  app.post("/api/internal/firm-sync", (req, res) => {
+    const remoteIp = String(req.socket?.remoteAddress || '');
+    const isLocal = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+    if (!isLocal || req.headers['x-forwarded-for']) {
+      return res.status(403).json({ error: 'Yalnızca yerel servis erişimi.' });
+    }
+    try {
+      const { id, name, hazardClass, assignedDoctor, assignedSpecialist, defaultPaymentMethod, isPassive } = req.body || {};
+      const cleanName = String(name || '').trim();
+      if (!cleanName) return res.status(400).json({ error: 'Firma adı gereklidir.' });
+      const validPayment = ['CASH', 'POS', 'INVOICE'].includes(defaultPaymentMethod) ? defaultPaymentMethod : undefined;
+
+      const data = readData();
+      if (!Array.isArray(data.companies)) data.companies = [];
+
+      const norm = (s: string) =>
+        String(s || '')
+          .replace(/İ/g, 'i').replace(/I/g, 'i').replace(/ı/g, 'i')
+          .toLowerCase().replace(/\u0307/g, '').replace(/\s+/g, ' ').trim();
+
+      const mapHazard = (h?: string) => {
+        const nh = norm(h || '');
+        if (nh.includes('cok') || nh.includes('çok')) return 'Çok Tehlikeli';
+        if (nh.includes('az')) return 'Az Tehlikeli';
+        return 'Tehlikeli';
+      };
+
+      const targetNorm = norm(cleanName);
+      const existingIdx = data.companies.findIndex((c: any) =>
+        (id && c.id === id) || norm(c.name) === targetNorm
+      );
+
+      let actionLabel = 'updated';
+      if (existingIdx >= 0) {
+        const prev = data.companies[existingIdx];
+        data.companies[existingIdx] = {
+          ...prev,
+          name: cleanName,
+          hazardClass: hazardClass ? mapHazard(hazardClass) : (prev.hazardClass || 'Tehlikeli'),
+          assignedDoctor: assignedDoctor || prev.assignedDoctor || '',
+          assignedSpecialist: assignedSpecialist || prev.assignedSpecialist || '',
+          defaultPaymentMethod: validPayment || prev.defaultPaymentMethod || 'INVOICE',
+          isPassive: typeof isPassive === 'boolean' ? isPassive : Boolean(prev.isPassive)
+        };
+      } else {
+        actionLabel = 'created';
+        data.companies.push({
+          id: id || `comp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          name: cleanName,
+          hazardClass: mapHazard(hazardClass),
+          assignedDoctor: assignedDoctor || '',
+          assignedSpecialist: assignedSpecialist || '',
+          defaultExams: [],
+          defaultPaymentMethod: validPayment || 'INVOICE',
+          isPassive: Boolean(isPassive)
+        });
+      }
+
+      writeData(data);
+      appendAuditLog({
+        category: actionLabel === 'created' ? 'CREATE' : 'UPDATE',
+        action: actionLabel === 'created' ? 'Tek Merkezden Firma Eklendi (Fatura → Tetkik)' : 'Tek Merkezden Firma Güncellendi (Fatura → Tetkik)',
+        collection: 'companies',
+        target: cleanName,
+        details: `Tehlike: ${mapHazard(hazardClass)} | Pasif: ${Boolean(isPassive) ? 'Evet' : 'Hayır'}`,
+        ip: getAuditClientIp(req)
+      });
+      res.json({ success: true, action: actionLabel, name: cleanName });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Tek Merkez Uzmanlar & Hekimler Listesi (Fatura & Sertifika Köprüsü + Ayarlar Yönetimi)
+  const INVALID_PERSONNEL_NAMES = new Set(['-', '.', 'belirlenmedi', 'ek2 firmaya teslim', 'dr', 'al.,', 'yok']);
+  const normPersonnelKey = (s: string) =>
+    String(s || '')
+      .replace(/İ/g, 'i').replace(/I/g, 'i').replace(/ı/g, 'i')
+      .toLowerCase().replace(/\u0307/g, '').replace(/\s+/g, ' ').trim();
+
+  const deriveCleanPersonnelList = (configured: any, companies: any[], field: 'assignedSpecialist' | 'assignedDoctor'): string[] => {
+    const map = new Map<string, string>();
+    const addName = (raw: any) => {
+      const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+      if (!clean || clean.length < 3) return;
+      const key = normPersonnelKey(clean);
+      if (INVALID_PERSONNEL_NAMES.has(key)) return;
+      if (!map.has(key)) map.set(key, clean);
+    };
+    if (Array.isArray(configured) && configured.length > 0) {
+      configured.forEach(addName);
+    } else {
+      (Array.isArray(companies) ? companies : []).forEach((c: any) => addName(c?.[field]));
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'tr'));
+  };
+
+  app.get("/api/internal/personnel", (req, res) => {
+    const ip = String(req.socket?.remoteAddress || '');
+    const isLocal = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    if (!isLocal || req.headers['x-forwarded-for']) {
+      return res.status(403).json({ error: 'Yalnızca yerel servis erişimi.' });
+    }
+    try {
+      const db = readData();
+      const companies = Array.isArray(db.companies) ? db.companies : [];
+      const specialists = deriveCleanPersonnelList(db.appSettings?.specialists, companies, 'assignedSpecialist');
+      const doctors = deriveCleanPersonnelList(db.appSettings?.doctors, companies, 'assignedDoctor');
+      res.json({
+        success: true,
+        specialists,
+        doctors,
+        companies: companies.map((c: any) => ({
+          id: c.id,
+          name: c.name,
+          hazardClass: c.hazardClass || '',
+          assignedSpecialist: c.assignedSpecialist || '',
+          assignedDoctor: c.assignedDoctor || '',
+          isPassive: Boolean(c.isPassive)
+        }))
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.get("/api/personnel", authMiddleware, (req, res) => {
+    try {
+      const db = readData();
+      const companies = Array.isArray(db.companies) ? db.companies : [];
+      const specialists = deriveCleanPersonnelList(db.appSettings?.specialists, companies, 'assignedSpecialist');
+      const doctors = deriveCleanPersonnelList(db.appSettings?.doctors, companies, 'assignedDoctor');
+      res.json({ success: true, specialists, doctors });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post("/api/personnel/normalize-companies", authMiddleware, (req, res) => {
+    try {
+      const { specialistMappings = {}, doctorMappings = {} } = req.body || {};
+      const db = readData();
+      const companies = Array.isArray(db.companies) ? db.companies : [];
+      let updatedCount = 0;
+
+      const specLookup = new Map<string, string>();
+      Object.entries(specialistMappings || {}).forEach(([k, v]) => {
+        const cleanVal = String(v || '').trim();
+        if (k && cleanVal) specLookup.set(normPersonnelKey(k), cleanVal);
+      });
+      const docLookup = new Map<string, string>();
+      Object.entries(doctorMappings || {}).forEach(([k, v]) => {
+        const cleanVal = String(v || '').trim();
+        if (k && cleanVal) docLookup.set(normPersonnelKey(k), cleanVal);
+      });
+
+      for (const comp of companies) {
+        let changed = false;
+        const curSpec = normPersonnelKey(comp.assignedSpecialist);
+        if (curSpec && specLookup.has(curSpec)) {
+          const target = specLookup.get(curSpec)!;
+          if (comp.assignedSpecialist !== target) {
+            comp.assignedSpecialist = target;
+            changed = true;
+          }
+        }
+        const curDoc = normPersonnelKey(comp.assignedDoctor);
+        if (curDoc && docLookup.has(curDoc)) {
+          const target = docLookup.get(curDoc)!;
+          if (comp.assignedDoctor !== target) {
+            comp.assignedDoctor = target;
+            changed = true;
+          }
+        }
+        if (changed) updatedCount++;
+      }
+
+      if (updatedCount > 0) {
+        writeData(db);
+        appendAuditLog({
+          category: 'UPDATE',
+          action: 'Firmaların Uzman/Hekim İsimleri Toplu Düzenlendi',
+          collection: 'companies',
+          details: `${updatedCount} firma kaydı temiz uzman/hekim isimleriyle güncellendi.`,
+          ip: getAuditClientIp(req)
+        });
+      }
+      res.json({ success: true, updatedCount, companies });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // ProCertify Admin Paneli için Uzman Listesi & Firma Atama Dahili Köprüleri (Localhost-only)
+  app.post("/api/internal/specialists", (req, res) => {
+    const ip = String(req.socket?.remoteAddress || '');
+    const isLocal = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    if (!isLocal || req.headers['x-forwarded-for']) {
+      return res.status(403).json({ error: 'Yalnızca yerel servis erişimi.' });
+    }
+    try {
+      const { specialists } = req.body || {};
+      if (!Array.isArray(specialists)) {
+        return res.status(400).json({ success: false, error: 'specialists dizisi gereklidir.' });
+      }
+      const cleanList = Array.from(new Set(
+        specialists.map(s => String(s || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+      )).sort((a, b) => a.localeCompare(b, 'tr'));
+
+      const db = readData();
+      if (!db.appSettings) db.appSettings = {};
+      db.appSettings.specialists = cleanList;
+      writeData(db);
+      res.json({ success: true, specialists: cleanList });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post("/api/internal/assign-specialist", (req, res) => {
+    const ip = String(req.socket?.remoteAddress || '');
+    const isLocal = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    if (!isLocal || req.headers['x-forwarded-for']) {
+      return res.status(403).json({ error: 'Yalnızca yerel servis erişimi.' });
+    }
+    try {
+      const { companyIds, companyNames, specialistName } = req.body || {};
+      const cleanSpec = String(specialistName || '').replace(/\s+/g, ' ').trim();
+      const idSet = new Set(Array.isArray(companyIds) ? companyIds.map(String) : []);
+      const nameSet = new Set(Array.isArray(companyNames) ? companyNames.map(n => normPersonnelKey(String(n))) : []);
+
+      if (idSet.size === 0 && nameSet.size === 0) {
+        return res.status(400).json({ success: false, error: 'En az bir firma seçilmelidir.' });
+      }
+
+      const db = readData();
+      const companies = Array.isArray(db.companies) ? db.companies : [];
+      let updatedCount = 0;
+
+      for (const comp of companies) {
+        const matches = idSet.has(String(comp.id)) || nameSet.has(normPersonnelKey(comp.name));
+        if (matches) {
+          comp.assignedSpecialist = cleanSpec;
+          updatedCount++;
+        }
+      }
+
+      if (cleanSpec) {
+        if (!db.appSettings) db.appSettings = {};
+        if (!Array.isArray(db.appSettings.specialists)) db.appSettings.specialists = [];
+        if (!db.appSettings.specialists.some((s: string) => normPersonnelKey(s) === normPersonnelKey(cleanSpec))) {
+          db.appSettings.specialists.push(cleanSpec);
+          db.appSettings.specialists.sort((a: string, b: string) => a.localeCompare(b, 'tr'));
+        }
+      }
+
+      writeData(db);
+      appendAuditLog({
+        category: 'UPDATE',
+        action: 'Admin Uzman-Firma Ataması (ProCertify)',
+        collection: 'companies',
+        target: cleanSpec || 'Atama Kaldırıldı',
+        details: `${updatedCount} firmaya "${cleanSpec || 'Yok'}" atandı.`,
+        ip: getAuditClientIp(req)
+      });
+
+      res.json({ success: true, updatedCount, specialistName: cleanSpec });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // İSG-KATİP Excel / CSV Sözleşme Listesi İçe Aktarım Motoru (Sevk + Fatura Senkronu)
+  const normTrAlphaNum = (s: any) =>
+    String(s || '')
+      .replace(/İ/g, 'i').replace(/I/g, 'i').replace(/ı/g, 'i')
+      .replace(/Ş/g, 's').replace(/ş/g, 's')
+      .replace(/Ğ/g, 'g').replace(/ğ/g, 'g')
+      .replace(/Ü/g, 'u').replace(/ü/g, 'u')
+      .replace(/Ö/g, 'o').replace(/ö/g, 'o')
+      .replace(/Ç/g, 'c').replace(/ç/g, 'c')
+      .toLowerCase().replace(/\u0307/g, '')
+      .replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const stripLegalSuffixes = (s: any) =>
+    normTrAlphaNum(s)
+      .replace(/\b(sanayi|san|ticaret|tic|limited|ltd|sirketi|sti|anonim|as|ve)\b/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+
+  const canonicalizePersonName = (name: any) => {
+    const clean = String(name || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    if (normTrAlphaNum(clean) === 'refi adnan sikca') return 'REFİ ADNAN ŞIKÇA';
+    return clean;
+  };
+
+  const normalizeHazardClass = (val: any): string => {
+    const n = normTrAlphaNum(val);
+    if (!n) return '';
+    if (n.includes('cok tehlikeli')) return 'Çok Tehlikeli';
+    if (n.includes('az tehlikeli')) return 'Az Tehlikeli';
+    if (n.includes('tehlikeli')) return 'Tehlikeli';
+    return '';
+  };
+
+  type ContractPersonnelInfo = { specialist?: string; doctor?: string; hazardClass?: string };
+
+  const processIsgKatipImport = async ({ fileBase64, csvText }: { fileBase64?: string; csvText?: string }, clientIp: string) => {
+    let wb: XLSX.WorkBook;
+    if (fileBase64 && typeof fileBase64 === 'string') {
+      const cleanB64 = fileBase64.replace(/^data:[^;]+;base64,/i, '');
+      wb = XLSX.read(Buffer.from(cleanB64, 'base64'), { type: 'buffer' });
+    } else if (csvText && typeof csvText === 'string') {
+      wb = XLSX.read(csvText, { type: 'string' });
+    } else {
+      const err: any = new Error('Dosya içeriği boş.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (!wb.SheetNames || wb.SheetNames.length === 0) {
+      const err: any = new Error('Geçerli çalışma sayfası bulunamadı.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    const rawRows: any[] = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+    const iguMap = new Map<string, string>();
+    const ihMap = new Map<string, string>();
+
+    const getField = (row: any, candidates: string[]) => {
+      for (const k of candidates) {
+        if (row[k] !== undefined && row[k] !== null && String(row[k]).trim() !== '') return row[k];
+      }
+      const rowKeys = Object.keys(row || {});
+      for (const cand of candidates) {
+        const nc = normTrAlphaNum(cand);
+        const matchKey = rowKeys.find(rk => normTrAlphaNum(rk) === nc);
+        if (matchKey && String(row[matchKey]).trim() !== '') return row[matchKey];
+      }
+      return '';
+    };
+
+    const parsedRows = rawRows.map((row: any) => {
+      const contractType = String(getField(row, ['Sözleşme Adı', 'Sozlesme Adi'])).trim();
+      const personName = canonicalizePersonName(getField(row, ['Görevlendirilen Kişi Ad Soyad', 'Gorevlendirilen Kisi Ad Soyad']));
+      const companyName = String(getField(row, ['Hizmet Alan İşyeri Unvanı', 'Hizmet Alan Isyeri Unvani'])).trim();
+      const sgkNo = String(getField(row, ['Hizmet Alan İşyeri SGK/DETSİS No', 'Hizmet Alan Isyeri SGK/DETSIS No'])).replace(/\D/g, '');
+      const hazardClass = normalizeHazardClass(getField(row, ['Hizmet Alan İşyeri Tehlike Sınıfı', 'Hizmet Alan Isyeri Tehlike Sinifi']));
+      const status = normTrAlphaNum(getField(row, ['Sözleşme Statüsü', 'Sozlesme Statusu']));
+      const contractId = Number(getField(row, ['Sözleşme ID', 'Sozlesme ID'])) || 0;
+      const rawStart = getField(row, ['Sözleşme Başlangıç Tarihi', 'Sozlesme Baslangic Tarihi']);
+      const startVal = Number(rawStart) || Date.parse(String(rawStart || '')) || 0;
+
+      const normType = normTrAlphaNum(contractType);
+      let role: 'IGU' | 'IH' | null = null;
+      if (normType.includes('diger saglik')) role = null;
+      else if (normType.includes('uzman')) role = 'IGU';
+      else if (normType.includes('hekim')) role = 'IH';
+
+      return { role, personName, companyName, sgkNo, hazardClass, status, contractId, startVal };
+    }).filter(r => {
+      if (!r.role || !r.personName || !r.companyName) return false;
+      if (r.status && !r.status.includes('devam') && !r.status.includes('onay')) return false;
+      return true;
+    });
+
+    // Sort ascending so newer contracts overwrite older ones
+    parsedRows.sort((a, b) => (a.startVal - b.startVal) || (a.contractId - b.contractId));
+
+    const bySgk: Record<string, ContractPersonnelInfo> = {};
+    const byNormName: Record<string, ContractPersonnelInfo> = {};
+    const coreToNormNames = new Map<string, Set<string>>();
+
+    for (const r of parsedRows) {
+      const personNorm = normTrAlphaNum(r.personName);
+      if (r.role === 'IGU') {
+        if (!iguMap.has(personNorm)) iguMap.set(personNorm, r.personName);
+      } else if (r.role === 'IH') {
+        if (!ihMap.has(personNorm)) ihMap.set(personNorm, r.personName);
+      }
+
+      const normComp = normTrAlphaNum(r.companyName);
+      if (r.sgkNo) {
+        if (!bySgk[r.sgkNo]) bySgk[r.sgkNo] = {};
+        if (r.role === 'IGU') bySgk[r.sgkNo].specialist = r.personName;
+        if (r.role === 'IH') bySgk[r.sgkNo].doctor = r.personName;
+        if (r.hazardClass) bySgk[r.sgkNo].hazardClass = r.hazardClass;
+      }
+      if (normComp) {
+        if (!byNormName[normComp]) byNormName[normComp] = {};
+        if (r.role === 'IGU') byNormName[normComp].specialist = r.personName;
+        if (r.role === 'IH') byNormName[normComp].doctor = r.personName;
+        if (r.hazardClass) byNormName[normComp].hazardClass = r.hazardClass;
+
+        const core = stripLegalSuffixes(r.companyName);
+        if (core.length >= 6) {
+          if (!coreToNormNames.has(core)) coreToNormNames.set(core, new Set());
+          coreToNormNames.get(core)!.add(normComp);
+        }
+      }
+    }
+
+    // Build collision-free byCoreName where all CSV entries sharing the core map to a single normalized full company name
+    const byCoreName: Record<string, ContractPersonnelInfo> = {};
+    for (const [core, normSet] of coreToNormNames.entries()) {
+      if (normSet.size === 1) {
+        const onlyNorm = Array.from(normSet)[0];
+        if (byNormName[onlyNorm]) byCoreName[core] = byNormName[onlyNorm];
+      }
+    }
+
+    const db = readData();
+    if (!db.appSettings) db.appSettings = {};
+
+    const nextDoctors = ihMap.size > 0
+      ? Array.from(ihMap.values()).sort((a, b) => a.localeCompare(b, 'tr'))
+      : (Array.isArray(db.appSettings.doctors) ? db.appSettings.doctors : []);
+    if (ihMap.size > 0) {
+      db.appSettings.doctors = nextDoctors;
+    }
+
+    const specMergedMap = new Map<string, string>();
+    const knownDoctorNorms = new Set<string>([
+      ...Array.from(ihMap.keys()),
+      'leyla teksan ozalp', 'onder tasyenen', 'metin ekici', 'enis behic sikca',
+      'tulay sener ozvatan', 'cetin turan', 'cetin altuntas', 'tarik karaca', 'esra tatallar'
+    ]);
+
+    for (const existingSpec of (Array.isArray(db.appSettings.specialists) ? db.appSettings.specialists : [])) {
+      const clean = canonicalizePersonName(existingSpec);
+      const k = normTrAlphaNum(clean);
+      if (k && !knownDoctorNorms.has(k) && !specMergedMap.has(k)) {
+        specMergedMap.set(k, clean);
+      }
+    }
+    for (const [k, name] of iguMap.entries()) {
+      if (!specMergedMap.has(k)) specMergedMap.set(k, name);
+    }
+    const nextSpecialists = Array.from(specMergedMap.values()).sort((a, b) => a.localeCompare(b, 'tr'));
+    db.appSettings.specialists = nextSpecialists;
+
+    const companies = Array.isArray(db.companies) ? db.companies : [];
+    let matchedCompanies = 0;
+    let updatedSpecialists = 0;
+    let updatedDoctors = 0;
+    let clearedDoctorFromSpecialist = 0;
+
+    for (const comp of companies) {
+      const normComp = normTrAlphaNum(comp.name);
+      const coreComp = stripLegalSuffixes(comp.name);
+      const info =
+        (normComp && byNormName[normComp]) ||
+        (coreComp.length >= 6 && byCoreName[coreComp]) ||
+        null;
+
+      if (info) {
+        matchedCompanies++;
+        if (info.specialist && comp.assignedSpecialist !== info.specialist) {
+          comp.assignedSpecialist = info.specialist;
+          updatedSpecialists++;
+        }
+        if (info.doctor && comp.assignedDoctor !== info.doctor) {
+          comp.assignedDoctor = info.doctor;
+          updatedDoctors++;
+        }
+        if (info.hazardClass && comp.hazardClass !== info.hazardClass) {
+          comp.hazardClass = info.hazardClass;
+        }
+      }
+
+      if (comp.assignedSpecialist && knownDoctorNorms.has(normTrAlphaNum(comp.assignedSpecialist))) {
+        comp.assignedSpecialist = '';
+        clearedDoctorFromSpecialist++;
+      }
+    }
+
+    writeData(db);
+    appendAuditLog({
+      category: 'UPDATE',
+      action: 'İSG-KATİP Sözleşme Listesi İçe Aktarıldı',
+      collection: 'companies',
+      details: `${matchedCompanies} firma eşleşti, ${updatedSpecialists} uzman / ${updatedDoctors} hekim güncellendi, ${clearedDoctorFromSpecialist} hekim uzman alanından temizlendi.`,
+      ip: clientIp
+    });
+
+    let faturaSync: any = { skipped: true };
+    try {
+      const fRes = await fetch(`${FATURA_API_URL}/api/internal/sync-firms-personnel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({
+          bySgk,
+          byNormName,
+          byCoreName,
+          doctorNormNames: Array.from(knownDoctorNorms)
+        })
+      });
+      if (fRes.ok) {
+        faturaSync = await fRes.json().catch(() => ({ error: 'Geçersiz Fatura yanıtı' }));
+      } else {
+        faturaSync = { error: `HTTP ${fRes.status}` };
+      }
+    } catch (fErr: any) {
+      faturaSync = { error: fErr?.message || 'Fatura sunucusuna ulaşılamadı' };
+    }
+
+    return {
+      success: true,
+      totalRows: rawRows.length,
+      validContracts: parsedRows.length,
+      specialistsCount: nextSpecialists.length,
+      doctorsCount: nextDoctors.length,
+      specialists: nextSpecialists,
+      doctors: nextDoctors,
+      matchedCompanies,
+      updatedSpecialists,
+      updatedDoctors,
+      clearedDoctorFromSpecialist,
+      faturaSync
+    };
+  };
+
+  app.post("/api/internal/import-isgkatip", async (req, res) => {
+    const ip = String(req.socket?.remoteAddress || '');
+    const isLocal = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    if (!isLocal || req.headers['x-forwarded-for']) {
+      return res.status(403).json({ error: 'Yalnızca yerel servis erişimi.' });
+    }
+    try {
+      const result = await processIsgKatipImport(req.body || {}, getAuditClientIp(req));
+      res.json(result);
+    } catch (err: any) {
+      res.status(err?.statusCode || 500).json({ success: false, error: err?.message || 'İçe aktarma başarısız.' });
+    }
+  });
+
+  app.post("/api/personnel/import-isgkatip", authMiddleware, async (req, res) => {
+    try {
+      const result = await processIsgKatipImport(req.body || {}, getAuditClientIp(req));
+      res.json(result);
+    } catch (err: any) {
+      res.status(err?.statusCode || 500).json({ success: false, error: err?.message || 'İçe aktarma başarısız.' });
     }
   });
 
@@ -1383,6 +2155,14 @@ async function startServer() {
         }
         delete db.appSettings.password;
         writeData(db);
+        const changedKeys = Object.keys(item).filter(k => k !== 'password' && k !== 'passwordHash');
+        appendAuditLog({
+          category: "UPDATE",
+          action: "Sistem Ayarları Güncellendi",
+          collection: "appSettings",
+          details: `Değişen alanlar: ${changedKeys.join(", ") || "-"}`,
+          ip: getAuditClientIp(req)
+        });
       }
       return res.json({ success: true });
     }
@@ -1417,11 +2197,58 @@ async function startServer() {
       }
       const idx = db[collection].findIndex((x: any) => x.id === item.id);
       const isNew = idx < 0;
+      const oldRecord = idx >= 0 ? { ...db[collection][idx] } : null;
+      let renamedCompanyOldName = '';
       if (idx >= 0) {
         db[collection][idx] = { ...db[collection][idx], ...item };
       } else {
         db[collection].push(item);
       }
+
+      if (collection === 'companies' && item?.name) {
+        const cleanCompName = String(item.name).trim();
+        if (!isNew && oldRecord?.name && String(oldRecord.name).trim() !== cleanCompName) {
+          renamedCompanyOldName = String(oldRecord.name).trim();
+          const oldNorm = normTrAlphaNum(renamedCompanyOldName);
+          if (Array.isArray(db.referrals)) {
+            for (const r of db.referrals) {
+              if (!r) continue;
+              const matchesId = (item.id && (r.companyId === item.id || r.employee?.companyId === item.id));
+              const matchesOldName = (r.employee?.company && normTrAlphaNum(r.employee.company) === oldNorm);
+              if (matchesId || matchesOldName) {
+                if (!r.employee) r.employee = {};
+                r.employee.company = cleanCompName;
+                if (item.id) r.companyId = item.id;
+              }
+            }
+          }
+        }
+      }
+
+      const collectionLabels: Record<string, string> = {
+        referrals: "Sevk",
+        companies: "Firma",
+        exams: "Tetkik Tanımı",
+        institutions: "Sağlık Kurumu",
+        transactions: "Kasa/Finans Hareketi"
+      };
+      const colLabel = collectionLabels[collection] || collection;
+      let changeSummary = summarizeRecord(collection, idx >= 0 ? db[collection][idx] : item);
+      if (!isNew && oldRecord && collection === 'referrals') {
+        const diffs: string[] = [];
+        if (oldRecord.status !== item.status && item.status) diffs.push(`Durum: ${oldRecord.status} → ${item.status}`);
+        if (Number(oldRecord.totalPrice) !== Number(item.totalPrice) && item.totalPrice !== undefined) diffs.push(`Tutar: ${oldRecord.totalPrice || 0} → ${item.totalPrice}`);
+        if (oldRecord.paymentMethod !== item.paymentMethod && item.paymentMethod) diffs.push(`Ödeme: ${oldRecord.paymentMethod} → ${item.paymentMethod}`);
+        if (diffs.length > 0) changeSummary += ` | Değişiklik: ${diffs.join(", ")}`;
+      }
+      appendAuditLog({
+        category: isNew ? "CREATE" : "UPDATE",
+        action: isNew ? `Yeni ${colLabel} Eklendi` : `${colLabel} Güncellendi`,
+        collection,
+        target: String(item.id || ""),
+        details: changeSummary,
+        ip: getAuditClientIp(req)
+      });
 
       // Fatura Takip Webhook Integration
       if (collection === 'referrals' && !item.isExternalRecord) {
@@ -1462,7 +2289,24 @@ async function startServer() {
         }
       }
     } else if (action === 'delete') {
+      const deletedTarget = (db[collection] || []).find((x: any) => x.id === item.id);
       db[collection] = db[collection].filter((x: any) => x.id !== item.id);
+      const collectionLabels: Record<string, string> = {
+        referrals: "Sevk",
+        companies: "Firma",
+        exams: "Tetkik Tanımı",
+        institutions: "Sağlık Kurumu",
+        transactions: "Kasa/Finans Hareketi"
+      };
+      const colLabel = collectionLabels[collection] || collection;
+      appendAuditLog({
+        category: "DELETE",
+        action: `${colLabel} Silindi`,
+        collection,
+        target: String(item.id || ""),
+        details: deletedTarget ? summarizeRecord(collection, deletedTarget) : `ID: ${item.id}`,
+        ip: getAuditClientIp(req)
+      });
       if (collection === 'referrals') {
         try {
           const faturaApiUrl = process.env.FATURA_API_URL || 'http://127.0.0.1:5000';
@@ -1479,7 +2323,100 @@ async function startServer() {
     }
     
     writeData(db);
+    if (action === 'save' && collection === 'companies' && item?.name) {
+      const cleanCompName = String(item.name).trim();
+      const oldCompName = typeof (db[collection] && item?.oldName) === 'string' ? item.oldName : '';
+      try {
+        fetch(`${SERTIFIKA_API_URL}/api/internal/firm-sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(4000),
+          body: JSON.stringify({ id: item.id, name: cleanCompName, oldName: renamedCompanyOldName || oldCompName || '' })
+        }).catch(() => {});
+      } catch (_) {}
+    }
     res.json({ success: true });
+  });
+
+  // --- SALİSELİ İSTEMCİ TUŞ / TIKLAMA LOGU & LOG GÖRÜNTÜLEME API'LERİ ---
+  app.post("/api/audit-logs/events", authMiddleware, (req, res) => {
+    try {
+      const events = Array.isArray(req.body?.events) ? req.body.events.slice(0, 60) : [];
+      const ip = getAuditClientIp(req);
+      for (const ev of events) {
+        if (!ev || !ev.action) continue;
+        const cat = ev.category === "KEY" ? "KEY" : ev.category === "SYSTEM" ? "SYSTEM" : "CLICK";
+        appendAuditLog({
+          category: cat,
+          action: String(ev.action).slice(0, 200),
+          collection: String(ev.screen || "").slice(0, 80),
+          target: String(ev.target || "").slice(0, 120),
+          details: String(ev.details || "").slice(0, 400),
+          timestamp: ev.timestamp,
+          ip
+        });
+      }
+      res.json({ success: true, count: events.length });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.get("/api/audit-logs", authMiddleware, (req, res) => {
+    try {
+      const search = String(req.query.search || "").trim().toLowerCase();
+      const category = String(req.query.category || "ALL").toUpperCase();
+      const dateFilter = String(req.query.date || "").trim(); // YYYY-MM-DD
+      const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
+      const limit = Math.min(200, Math.max(10, parseInt(String(req.query.limit || "100"), 10) || 100));
+
+      let logs = readAuditLogs();
+      if (category && category !== "ALL") {
+        logs = logs.filter(l => l.category === category);
+      }
+      if (dateFilter) {
+        const [y, m, d] = dateFilter.split("-");
+        const trPrefix = y && m && d ? `${d}.${m}.${y}` : "";
+        if (trPrefix) {
+          logs = logs.filter(l => String(l.formattedTime || "").startsWith(trPrefix));
+        }
+      }
+      if (search) {
+        const norm = (s: any) => String(s || "").replace(/İ/g, "i").replace(/I/g, "i").replace(/ı/g, "i").toLowerCase().replace(/\u0307/g, "");
+        const nq = norm(search);
+        logs = logs.filter(l =>
+          norm(l.action).includes(nq) ||
+          norm(l.details).includes(nq) ||
+          norm(l.target).includes(nq) ||
+          norm(l.collection).includes(nq) ||
+          norm(l.formattedTime).includes(nq)
+        );
+      }
+
+      const total = logs.length;
+      const start = (page - 1) * limit;
+      const items = logs.slice(start, start + limit);
+      res.json({ success: true, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)), logs: items });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.get("/api/audit-logs/export", authMiddleware, (req, res) => {
+    try {
+      const logs = readAuditLogs();
+      const esc = (v: any) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const header = ["Tarih/Saat (Saliseli)", "Kategori", "Islem", "Ekran/Tablo", "Hedef", "Detay", "IP"].map(esc).join(";");
+      const rows = logs.map(l =>
+        [l.formattedTime, l.category, l.action, l.collection, l.target, l.details, l.ip].map(esc).join(";")
+      );
+      const csv = "\uFEFF" + [header, ...rows].join("\r\n");
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="tetkik_sistem_loglari_${new Date().toISOString().slice(0, 10)}.csv"`);
+      res.send(csv);
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
   });
 
   // --- ODEAL ENTEGRASYONU ---
@@ -1668,10 +2605,12 @@ async function startServer() {
     }
   });
 
-  // --- PDF & SCRAPING APIS ---
-  // --- PROTECTED PDF ROUTE (Authentication & Privacy Required) ---
+  // --- PDF, DICOM & SCRAPING APIS ---
+  // --- PROTECTED PDF & DICOM ROUTES (Authentication & Privacy Required) ---
   const pdfDir = path.join(process.cwd(), 'uploads/pdfs');
   if (!fs.existsSync(pdfDir)) fs.mkdirSync(pdfDir, { recursive: true });
+  const dcmDir = path.join(process.cwd(), 'uploads/dicoms');
+  if (!fs.existsSync(dcmDir)) fs.mkdirSync(dcmDir, { recursive: true });
 
   app.get('/uploads/pdfs/:filename', (req, res) => {
     const rawFilename = req.params.filename;
@@ -1808,6 +2747,55 @@ async function startServer() {
     res.sendFile(filePath);
   });
 
+  app.get('/uploads/dicoms/:filename', (req, res) => {
+    const rawFilename = req.params.filename;
+    const cleanFilename = path.basename(rawFilename);
+    const filePath = path.join(dcmDir, cleanFilename);
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Röntgen (DICOM) dosyası bulunamadı.' });
+    }
+
+    let token = '';
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      token = authHeader.split(' ')[1];
+    }
+
+    let decodedUser: any = null;
+    if (token) {
+      try {
+        decodedUser = jwt.verify(token, JWT_SECRET) as any;
+      } catch (err) {
+        decodedUser = null;
+      }
+    }
+
+    if (!decodedUser) {
+      return res.status(401).json({ error: 'Yetkilendirme gereklidir. Lütfen sonuç portalına şifrenizle giriş yapınız.' });
+    }
+
+    if (decodedUser.role === 'company_viewer') {
+      const db = readData();
+      const userCompany = decodedUser.companyName || decodedUser.companyId;
+      const webPath = `/uploads/dicoms/${cleanFilename}`;
+      const hasAccess = (db.referrals || []).some((r: any) => {
+        const matchesFile = r.dicomPath === webPath || (r.dicomPath && path.basename(r.dicomPath) === cleanFilename);
+        const matchesCompany = r.employee?.company === userCompany || r.employee?.companyId === userCompany;
+        return matchesFile && matchesCompany;
+      });
+
+      if (!hasAccess) {
+        return res.status(403).json({ error: 'Bu röntgen görüntüsünü inceleme yetkiniz bulunmamaktadır.' });
+      }
+    }
+
+    res.setHeader('Content-Type', 'application/dicom');
+    res.setHeader('Content-Disposition', `inline; filename="${cleanFilename}"`);
+    res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+    res.sendFile(filePath);
+  });
+
 const publicLoginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 25,
@@ -1834,6 +2822,52 @@ const publicAuthMiddleware = (req: express.Request, res: express.Response, next:
 };
 
 let isScraperActive = false;
+
+// Sonuç Sistemi: Doktor Onayı ("Doktor Onayladı" butonu -> Sertifika Bekliyor)
+app.post('/api/public/doctor-approve', publicAuthMiddleware, (req, res) => {
+    try {
+        const { referralId, tcNo } = req.body || {};
+        if (!referralId && !tcNo) {
+            return res.status(400).json({ error: 'Sevk ID veya TC Kimlik No gereklidir.' });
+        }
+        const db = readData();
+        const referrals = Array.isArray(db.referrals) ? db.referrals : [];
+        let target: any = null;
+        if (referralId) {
+            target = referrals.find((r: any) => r && r.id === referralId);
+        }
+        if (!target && tcNo) {
+            const cleanTc = String(tcNo).replace(/\D/g, '');
+            target = referrals
+                .filter((r: any) => r && !r.isExternalRecord && r.status !== 'CANCELLED' && String(r.employee?.tcNo || '').replace(/\D/g, '') === cleanTc)
+                .sort((a: any, b: any) => new Date(b.referralDate || 0).getTime() - new Date(a.referralDate || 0).getTime())[0];
+        }
+        if (!target) {
+            return res.status(404).json({ error: 'Bu TC/kayıt için aktif sevk kaydı bulunamadı.' });
+        }
+
+        target.doctorApproved = true;
+        target.doctorApprovedAt = new Date().toISOString();
+        writeData(db);
+        appendAuditLog({
+            category: "UPDATE",
+            action: "Doktor Sonuçları Onayladı",
+            collection: "referrals",
+            target: target.id,
+            details: `${target.employee?.fullName || '-'} (TC: ${target.employee?.tcNo || '-'}) | Statü: Sertifika Bekliyor`,
+            ip: getAuditClientIp(req)
+        });
+        res.json({
+            success: true,
+            referralId: target.id,
+            doctorApproved: true,
+            doctorApprovedAt: target.doctorApprovedAt,
+            queueStatus: target.certificateCompleted ? 'COMPLETED' : 'WAITING_CERTIFICATE'
+        });
+    } catch (e: any) {
+        res.status(500).json({ error: e.message });
+    }
+});
 
 app.post('/api/public/login', publicLoginLimiter, (req, res) => {
     const { password } = req.body;
@@ -1909,12 +2943,43 @@ function parseDateScore(d?: any): number {
     return isNaN(t) ? 0 : t;
 }
 
-function formatReferralResult(r: any, institutions: any[]): any {
+function formatReferralResult(r: any, institutions: any[], pdfDirPath?: string, dcmDirPath?: string): any {
     const inst = institutions.find((i: any) => i.id === r.targetInstitutionId);
     const allExams: string[] = Array.isArray(r.exams) ? r.exams : [];
-    const hasPdf = Boolean(r.resultPdfPath);
+    const baseDir = pdfDirPath || path.join(process.cwd(), 'uploads/pdfs');
+    const baseDcmDir = dcmDirPath || path.join(process.cwd(), 'uploads/dicoms');
 
-    const status = hasPdf ? 'COMPLETED' : 'AWAITING_RESULT';
+    const pdfFilename = r.resultPdfPath ? path.basename(String(r.resultPdfPath)) : '';
+    const pdfFullPath = pdfFilename ? path.join(baseDir, pdfFilename) : '';
+    const hasPdf = Boolean(pdfFullPath && fs.existsSync(pdfFullPath));
+
+    const dcmFilename = r.dicomPath ? path.basename(String(r.dicomPath)) : '';
+    const dcmFullPath = dcmFilename ? path.join(baseDcmDir, dcmFilename) : '';
+    const hasDcm = Boolean(dcmFullPath && fs.existsSync(dcmFullPath));
+
+    let fallbackFileDate: Date | null = null;
+    const primaryDiskPath = hasPdf ? pdfFullPath : (hasDcm ? dcmFullPath : '');
+    if (primaryDiskPath) {
+        try {
+            fallbackFileDate = fs.statSync(primaryDiskPath).mtime;
+        } catch (_) {}
+    }
+
+    const retentionRef = r.pdfUploadedAt || fallbackFileDate || r.referralDate;
+    const retention = (hasPdf || hasDcm) ? getHealthDataRetentionInfo(retentionRef) : null;
+    const isExpired = Boolean(r.pdfExpired || (retention && retention.isExpired));
+
+    const status = isExpired
+        ? 'EXPIRED'
+        : hasPdf
+            ? (r.status === 'PARTIAL' ? 'PARTIAL' : 'COMPLETED')
+            : 'AWAITING_RESULT';
+
+    const completedExams: string[] =
+        status === 'PARTIAL' && Array.isArray(r.completedExams)
+            ? r.completedExams
+            : (hasPdf && status === 'COMPLETED' ? allExams : []);
+    const pendingExams: string[] = allExams.filter((e: string) => !completedExams.includes(e));
 
     return {
         id: r.id,
@@ -1924,12 +2989,17 @@ function formatReferralResult(r: any, institutions: any[]): any {
         name: r.employee?.fullName,
         institutionName: inst?.name || 'Belirtilmemiş Kurum',
         exams: allExams,
-        completedExams: hasPdf ? allExams : [],
-        pendingExams: hasPdf ? [] : allExams,
+        completedExams,
+        pendingExams,
         status,
-        pdfUrl: r.resultPdfPath || null,
+        pdfUrl: (hasPdf && !isExpired) ? r.resultPdfPath : null,
+        dicomUrl: (hasDcm && !isExpired) ? r.dicomPath : null,
         isExternalRecord: Boolean(r.isExternalRecord),
-        notes: r.notes || null
+        notes: r.notes || null,
+        pdfUploadedAt: r.pdfUploadedAt || (retention ? retention.uploadedAt : null),
+        pdfExpired: isExpired,
+        pdfDeletedAt: r.pdfDeletedAt || null,
+        retention
     };
 }
 
@@ -2126,6 +3196,207 @@ function parseDateToIso(dStr?: string): string {
     return new Date().toISOString();
 }
 
+const mergeScrapedRecords = (inst: any, scrapedRecords: any[], logPrefix: string = '[Scraper-Match]') => {
+    const { detectCompletedExams, isValidPdfFile, isValidDcmFile } = require('./scrapers/index.ts');
+    const freshDb = readData();
+    freshDb.referrals = freshDb.referrals || [];
+
+    const normPersonName = (s: string) => (s || '').toLowerCase()
+        .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's')
+        .replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
+        .replace(/[^a-z0-9]/g, '');
+
+    const MAX_DATE_DIFF_MS = 21 * 24 * 60 * 60 * 1000;
+    let addedCount = 0;
+    let updatedCount = 0;
+    let changed = false;
+
+    for (const rec of scrapedRecords) {
+        if (!rec || !rec.tcNo) continue;
+        if (isOlderThanRetentionWindow(rec.date)) continue;
+
+        const recTc = String(rec.tcNo || '').trim();
+        const recDateObj = parseFlexibleDate(rec.date) || new Date();
+        const recMs = recDateObj.getTime();
+
+        // Geçerli PDF & DICOM disk kontrolü
+        let validRecPdfPath: string | null = null;
+        let fullPdfPath = '';
+        if (rec.pdfPath) {
+            fullPdfPath = path.join(pdfDir, path.basename(String(rec.pdfPath)));
+            if (isValidPdfFile(fullPdfPath)) {
+                validRecPdfPath = rec.pdfPath;
+            }
+        }
+        let validRecDcmPath: string | null = null;
+        if (rec.dicomPath) {
+            const fullDcmPath = path.join(dcmDir, path.basename(String(rec.dicomPath)));
+            if (isValidDcmFile(fullDcmPath)) {
+                validRecDcmPath = rec.dicomPath;
+            }
+        }
+
+        // 1. Önce birebir protokol ID + kurum eşleştir
+        let ref: any = null;
+        if (rec.protocolId) {
+            ref = freshDb.referrals.find((r: any) =>
+                r.targetInstitutionId === inst.id &&
+                String(r.protocolId || '').trim() === String(rec.protocolId).trim()
+            ) || null;
+        }
+
+        // 2. TC + Kurum + en yakın tarih (±21 gün, bekleyen/eksik öncelikli; >21 gün önceki COMPLETED kayıtları ezme)
+        if (!ref) {
+            const tcCandidates = freshDb.referrals
+                .filter((r: any) => String(r.employee?.tcNo || '').trim() === recTc && r.targetInstitutionId === inst.id)
+                .map((r: any) => {
+                    const rd = parseFlexibleDate(r.referralDate);
+                    const diff = rd ? Math.abs(recMs - rd.getTime()) : MAX_DATE_DIFF_MS;
+                    const isPendingLike = (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || r.status === 'PARTIAL' || !r.resultPdfPath);
+                    return { r, diff, isPendingLike };
+                })
+                .filter((x: any) => x.diff <= MAX_DATE_DIFF_MS && (x.isPendingLike || Boolean(validRecPdfPath)))
+                .sort((a: any, b: any) => {
+                    if (a.isPendingLike !== b.isPendingLike) return a.isPendingLike ? -1 : 1;
+                    return a.diff - b.diff;
+                });
+
+            if (tcCandidates.length > 0) {
+                ref = tcCandidates[0].r;
+            }
+        }
+
+        // 3. TC uyuşmazsa: İSİM + KURUM (yalnızca tamamlanmamış kayıtlar, ±21 gün)
+        if (!ref && rec.fullName) {
+            const targetNorm = normPersonName(rec.fullName);
+            if (targetNorm.length >= 4) {
+                const nameCandidates = freshDb.referrals
+                    .filter((r: any) => {
+                        if (r.targetInstitutionId !== inst.id) return false;
+                        if (r.resultPdfPath && r.status === 'COMPLETED') return false;
+                        if (normPersonName(r.employee?.fullName) !== targetNorm) return false;
+                        const rd = parseFlexibleDate(r.referralDate);
+                        const diff = rd ? Math.abs(recMs - rd.getTime()) : 0;
+                        return diff <= MAX_DATE_DIFF_MS;
+                    })
+                    .sort((a: any, b: any) => {
+                        const da = parseFlexibleDate(a.referralDate)?.getTime() || 0;
+                        const dbT = parseFlexibleDate(b.referralDate)?.getTime() || 0;
+                        return Math.abs(recMs - da) - Math.abs(recMs - dbT);
+                    });
+
+                if (nameCandidates.length > 0) {
+                    ref = nameCandidates[0];
+                    console.log(`${logPrefix} İsim eşleşti: "${rec.fullName}" (Ref: ${ref.id}). Eski TC: "${ref.employee?.tcNo}" -> Doğrulanan TC: "${recTc}"`);
+                    if (ref.employee?.tcNo && ref.employee.tcNo.startsWith('05') && !ref.employee.phone) {
+                        ref.employee.phone = ref.employee.tcNo;
+                    }
+                    if (ref.employee) {
+                        ref.employee.tcNo = recTc;
+                    }
+                }
+            }
+        }
+
+        if (ref) {
+            if (ref.pdfExpired) continue;
+            if (rec.protocolId && !ref.protocolId) {
+                ref.protocolId = String(rec.protocolId).trim();
+            }
+
+            if (validRecDcmPath) {
+                ref.dicomPath = validRecDcmPath;
+                if (!ref.pdfUploadedAt) {
+                    ref.pdfUploadedAt = new Date().toISOString();
+                }
+            }
+
+            if (validRecPdfPath) {
+                ref.resultPdfPath = validRecPdfPath;
+                if (!ref.pdfUploadedAt) {
+                    ref.pdfUploadedAt = new Date().toISOString();
+                }
+                if (rec.status === 'COMPLETED') {
+                    ref.status = 'COMPLETED';
+                    ref.completedExams = Array.isArray(ref.exams) && ref.exams.length > 0 ? [...ref.exams] : ['Sağlık Tetkikleri'];
+                    ref.pendingExams = [];
+                } else if (rec.status === 'PARTIAL') {
+                    ref.status = 'PARTIAL';
+                    const examList = Array.isArray(ref.exams) ? ref.exams : [];
+                    if (examList.length > 0) {
+                        const detected = detectCompletedExams(fullPdfPath, examList);
+                        ref.completedExams = detected;
+                        ref.pendingExams = examList.filter((ex: string) => !detected.includes(ex));
+                    }
+                } else {
+                    ref.status = 'COMPLETED';
+                    ref.completedExams = Array.isArray(ref.exams) && ref.exams.length > 0 ? [...ref.exams] : ['Sağlık Tetkikleri'];
+                    ref.pendingExams = [];
+                }
+            } else if (ref.status !== 'COMPLETED' && !ref.resultPdfPath) {
+                ref.status = 'AWAITING_RESULT';
+            }
+
+            ref.lastCheckedAt = new Date().toISOString();
+            updatedCount++;
+            changed = true;
+
+            // Mükerrer dış kaydı temizle
+            const dupIdx = freshDb.referrals.findIndex((r: any) =>
+                r.id !== ref.id &&
+                Boolean(r.isExternalRecord) &&
+                r.targetInstitutionId === inst.id &&
+                String(r.employee?.tcNo || '').trim() === recTc &&
+                (!rec.protocolId || !r.protocolId || String(r.protocolId).trim() === String(rec.protocolId).trim())
+            );
+            if (dupIdx !== -1) {
+                console.log(`${logPrefix} Mükerrer dış kayıt silindi: ${freshDb.referrals[dupIdx].id}`);
+                freshDb.referrals.splice(dupIdx, 1);
+            }
+        } else if (rec.status && recTc) {
+            const sameTcAnyRef = freshDb.referrals.find((r: any) =>
+                String(r.employee?.tcNo || '').trim() === recTc && r.employee?.company
+            );
+            const fallbackComp = sameTcAnyRef?.employee?.company || '';
+            const companyName = (rec.company && rec.company !== 'C1')
+                ? rec.company
+                : (fallbackComp || (inst.portalUsername === 'CANKAYA' ? 'ÇANKAYA OSGB' : inst.name));
+
+            const nowIso = new Date().toISOString();
+            freshDb.referrals.push({
+                id: Math.random().toString(36).substr(2, 9),
+                protocolId: rec.protocolId ? String(rec.protocolId).trim() : undefined,
+                employee: {
+                    id: Math.random().toString(36).substr(2, 9),
+                    fullName: rec.fullName,
+                    tcNo: recTc,
+                    company: companyName
+                },
+                exams: ['Sağlık Tetkikleri'],
+                completedExams: validRecPdfPath && rec.status === 'COMPLETED' ? ['Sağlık Tetkikleri'] : [],
+                pendingExams: validRecPdfPath && rec.status === 'COMPLETED' ? [] : ['Sağlık Tetkikleri'],
+                status: validRecPdfPath ? (rec.status === 'PARTIAL' ? 'PARTIAL' : 'COMPLETED') : 'AWAITING_RESULT',
+                referralDate: parseDateToIso(rec.date),
+                targetInstitutionId: inst.id,
+                resultPdfPath: validRecPdfPath,
+                dicomPath: validRecDcmPath,
+                pdfUploadedAt: (validRecPdfPath || validRecDcmPath) ? nowIso : undefined,
+                isExternalRecord: true,
+                notes: validRecPdfPath
+                    ? (rec.status === 'PARTIAL' ? 'Kurum portalından indirildi (Kısmi Sonuç PDF)' : 'Kurum portalından indirildi (Sonuç PDF Hazır)')
+                    : 'Kurum portalından tespit edildi (Sonuç Bekleniyor)'
+            });
+            addedCount++;
+            changed = true;
+        }
+    }
+
+    if (changed) {
+        writeData(freshDb);
+    }
+    return { addedCount, updatedCount, changed };
+};
+
 app.get('/api/public/test-scrape/:instId', authMiddleware, async (req, res) => {
     const { instId } = req.params;
     if (isScraperActive) {
@@ -2143,8 +3414,8 @@ app.get('/api/public/test-scrape/:instId', authMiddleware, async (req, res) => {
     try {
         const currentDb = readData();
         currentDb.referrals = currentDb.referrals || [];
-        const pendingRefs = currentDb.referrals.filter((r: any) => 
-            r.targetInstitutionId === instId && (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || !r.resultPdfPath)
+        const pendingRefs = currentDb.referrals.filter((r: any) =>
+            r.targetInstitutionId === instId && !r.pdfExpired && (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || r.status === 'PARTIAL' || !r.resultPdfPath)
         );
         const pendingTcs: string[] = Array.from(new Set(pendingRefs.map((r: any) => r.employee?.tcNo).filter(Boolean)));
 
@@ -2152,116 +3423,13 @@ app.get('/api/public/test-scrape/:instId', authMiddleware, async (req, res) => {
         let scrapedRecords: any[] = [];
         if (inst.portalType === 'VETA') {
             const { runVetaScraper } = require('./scrapers/index.ts');
-            scrapedRecords = await runVetaScraper(inst.portalUrl, inst.portalUsername, inst.portalPassword, pendingTcs.length > 0 ? pendingTcs : undefined, 100);
+            scrapedRecords = await runVetaScraper(inst.portalUrl, inst.portalUsername, inst.portalPassword, pendingTcs.length > 0 ? pendingTcs : undefined, 500);
         } else if (inst.portalType === 'INFOMED') {
             const { runInfomedScraper } = require('./scrapers/index.ts');
             scrapedRecords = await runInfomedScraper(inst.portalUrl, inst.portalUsername, inst.portalPassword, pendingTcs.length > 0 ? pendingTcs : undefined, 500);
         }
-        let addedCount = 0;
-        let updatedCount = 0;
 
-        // Atomically re-read fresh data right before saving to prevent race condition / data loss
-        const freshDb = readData();
-        freshDb.referrals = freshDb.referrals || [];
-
-        for (const rec of scrapedRecords) {
-            // 1. Önce TC ve Kurum ID ile eşleştir
-            let ref = freshDb.referrals.find((r: any) => 
-                String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim() && 
-                r.targetInstitutionId === instId && 
-                (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || r.status === 'PARTIAL' || !r.resultPdfPath)
-            ) || freshDb.referrals.find((r: any) => 
-                String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim() && r.targetInstitutionId === instId
-            );
-
-            // 2. TC uyuşmazsa (telefon no, 11111111111 veya yazım hatası): İSİM + KURUM ile eşleştir
-            if (!ref && rec.fullName) {
-                const normName = (s: string) => (s || '').toLowerCase()
-                    .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's')
-                    .replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
-                    .replace(/[^a-z0-9]/g, '');
-                const targetNorm = normName(rec.fullName);
-                if (targetNorm.length >= 4) {
-                    ref = freshDb.referrals.find((r: any) => {
-                        if (r.targetInstitutionId !== instId) return false;
-                        if (r.resultPdfPath && r.status === 'COMPLETED') return false;
-                        return normName(r.employee?.fullName) === targetNorm;
-                    });
-                    if (ref) {
-                        console.log(`[Scraper-Match] İsim eşleşti: "${rec.fullName}" (Ref: ${ref.id}). Eski TC: "${ref.employee?.tcNo}" -> Doğrulanan TC: "${rec.tcNo}"`);
-                        // Eski TC aslında telefon numarasıysa, telefon alanına aktar
-                        if (ref.employee?.tcNo && ref.employee.tcNo.startsWith('05') && !ref.employee.phone) {
-                            ref.employee.phone = ref.employee.tcNo;
-                        }
-                        if (ref.employee) {
-                            ref.employee.tcNo = rec.tcNo;
-                        }
-                    }
-                }
-            }
-
-            if (ref) {
-                if (rec.pdfPath) {
-                    ref.resultPdfPath = rec.pdfPath;
-                    if (rec.status === 'COMPLETED') {
-                        ref.status = 'COMPLETED';
-                        ref.completedExams = ref.exams || ['Sağlık Tetkikleri'];
-                        ref.pendingExams = [];
-                    } else if (rec.status === 'PARTIAL') {
-                        ref.status = 'PARTIAL'; // Kısmi ise PARTIAL bırak ki sonraki taramada güncel PDF çekilsin
-                    } else {
-                        ref.status = 'COMPLETED';
-                        ref.completedExams = ref.exams || ['Sağlık Tetkikleri'];
-                        ref.pendingExams = [];
-                    }
-                } else {
-                    ref.status = rec.status || 'AWAITING_RESULT';
-                }
-                ref.lastCheckedAt = new Date().toISOString();
-                updatedCount++;
-
-                // Daha önce bu kişi için açılmış mükerrer sahipsiz dış kayıt varsa temizle
-                const dupIdx = freshDb.referrals.findIndex((r: any) => 
-                    r.id !== ref.id &&
-                    Boolean(r.isExternalRecord) &&
-                    r.targetInstitutionId === instId &&
-                    String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim()
-                );
-                if (dupIdx !== -1) {
-                    console.log(`[Scraper-Match] Mükerrer dış kayıt silindi: ${freshDb.referrals[dupIdx].id}`);
-                    freshDb.referrals.splice(dupIdx, 1);
-                }
-            } else if (rec.status && rec.tcNo) {
-                const newId = Math.random().toString(36).substr(2, 9);
-                const companyName = (rec.company && rec.company !== 'C1') 
-                    ? rec.company 
-                    : (inst.portalUsername === 'CANKAYA' ? 'ÇANKAYA OSGB' : inst.name);
-
-                freshDb.referrals.push({
-                    id: newId,
-                    employee: {
-                        id: Math.random().toString(36).substr(2, 9),
-                        fullName: rec.fullName,
-                        tcNo: rec.tcNo,
-                        company: companyName
-                    },
-                    exams: ['Sağlık Tetkikleri'],
-                    completedExams: rec.pdfPath ? ['Sağlık Tetkikleri'] : [],
-                    pendingExams: rec.pdfPath ? [] : ['Sağlık Tetkikleri'],
-                    status: rec.pdfPath ? (rec.status === 'PARTIAL' ? 'PARTIAL' : 'COMPLETED') : 'AWAITING_RESULT',
-                    referralDate: parseDateToIso(rec.date),
-                    targetInstitutionId: instId,
-                    resultPdfPath: rec.pdfPath || null,
-                    isExternalRecord: true,
-                    notes: rec.pdfPath 
-                        ? 'Kurum portalından indirildi (Sonuç PDF Hazır)'
-                        : 'Kurum portalından tespit edildi (Sonuç Bekleniyor)'
-                });
-                addedCount++;
-            }
-        }
-
-        writeData(freshDb);
+        const { addedCount, updatedCount } = mergeScrapedRecords(inst, scrapedRecords, '[Test-Scrape]');
         console.log(`[Test-Scrape] Completed for ${inst.name}. Scraped: ${scrapedRecords.length}, Added: ${addedCount}, Updated: ${updatedCount}`);
         res.json({
             success: true,
@@ -2277,23 +3445,158 @@ app.get('/api/public/test-scrape/:instId', authMiddleware, async (req, res) => {
     }
 });
 
+// 30 İŞ GÜNÜ SONRASINDA SAĞLIK VERİLERİNİ OTOMATİK SİLME + BOZUK PDF/DCM TEMİZLİĞİ
+const cleanupExpiredHealthPdfs = () => {
+    try {
+        const { isValidPdfFile, isValidDcmFile } = require('./scrapers/index.ts');
+
+        const db = readData();
+        const referrals = Array.isArray(db.referrals) ? db.referrals : [];
+        let dbChanged = false;
+        let deletedExpired = 0;
+        let deletedCorrupt = 0;
+
+        if (fs.existsSync(pdfDir)) {
+            const files = fs.readdirSync(pdfDir);
+            for (const file of files) {
+                const filePath = path.join(pdfDir, file);
+                let stats: fs.Stats;
+                try {
+                    stats = fs.statSync(filePath);
+                    if (!stats.isFile()) continue;
+                } catch (_) {
+                    continue;
+                }
+
+                const webPath = `/uploads/pdfs/${file}`;
+                const linkedRefs = referrals.filter((r: any) =>
+                    r && (r.resultPdfPath === webPath || (r.resultPdfPath && path.basename(String(r.resultPdfPath)) === file))
+                );
+
+                // Bozuk (%PDF olmayan) dosya temizliği -> tekrar düzgün indirilebilsin
+                if (!isValidPdfFile(filePath)) {
+                    try {
+                        fs.unlinkSync(filePath);
+                        deletedCorrupt++;
+                    } catch (_) {}
+                    for (const r of linkedRefs) {
+                        r.resultPdfPath = null;
+                        if (r.status === 'COMPLETED' || r.status === 'PARTIAL') {
+                            r.status = 'AWAITING_RESULT';
+                        }
+                        dbChanged = true;
+                    }
+                    continue;
+                }
+
+                // 30 iş günü kontrolü
+                const refDate = linkedRefs[0]?.pdfUploadedAt || stats.mtime;
+                const info = getHealthDataRetentionInfo(refDate);
+                if (info && info.isExpired) {
+                    try {
+                        fs.unlinkSync(filePath);
+                        deletedExpired++;
+                    } catch (_) {}
+                    for (const r of linkedRefs) {
+                        if (r.dicomPath) {
+                            const dcmFp = path.join(dcmDir, path.basename(String(r.dicomPath)));
+                            if (fs.existsSync(dcmFp)) {
+                                try { fs.unlinkSync(dcmFp); deletedExpired++; } catch (_) {}
+                            }
+                            r.dicomPath = null;
+                        }
+                        r.resultPdfPath = null;
+                        r.pdfExpired = true;
+                        r.pdfDeletedAt = new Date().toISOString();
+                        dbChanged = true;
+                    }
+                }
+            }
+        }
+
+        if (fs.existsSync(dcmDir)) {
+            const dcmFiles = fs.readdirSync(dcmDir);
+            for (const file of dcmFiles) {
+                const filePath = path.join(dcmDir, file);
+                let stats: fs.Stats;
+                try {
+                    stats = fs.statSync(filePath);
+                    if (!stats.isFile()) continue;
+                } catch (_) {
+                    continue;
+                }
+
+                const webPath = `/uploads/dicoms/${file}`;
+                const linkedRefs = referrals.filter((r: any) =>
+                    r && (r.dicomPath === webPath || (r.dicomPath && path.basename(String(r.dicomPath)) === file))
+                );
+
+                if (!isValidDcmFile(filePath)) {
+                    try {
+                        fs.unlinkSync(filePath);
+                        deletedCorrupt++;
+                    } catch (_) {}
+                    for (const r of linkedRefs) {
+                        r.dicomPath = null;
+                        dbChanged = true;
+                    }
+                    continue;
+                }
+
+                const refDate = linkedRefs[0]?.pdfUploadedAt || stats.mtime;
+                const info = getHealthDataRetentionInfo(refDate);
+                if (info && info.isExpired) {
+                    try {
+                        fs.unlinkSync(filePath);
+                        deletedExpired++;
+                    } catch (_) {}
+                    for (const r of linkedRefs) {
+                        r.dicomPath = null;
+                        if (!r.resultPdfPath) {
+                            r.pdfExpired = true;
+                            r.pdfDeletedAt = r.pdfDeletedAt || new Date().toISOString();
+                        }
+                        dbChanged = true;
+                    }
+                }
+            }
+        }
+
+        // Diskte zaten olmayan ama 30 iş gününü doldurmuş eski kayıtları da işaretle
+        for (const r of referrals) {
+            if (!r || r.pdfExpired) continue;
+            if (!r.resultPdfPath && !r.dicomPath) continue;
+            const fp = r.resultPdfPath ? path.join(pdfDir, path.basename(String(r.resultPdfPath))) : '';
+            const dp = r.dicomPath ? path.join(dcmDir, path.basename(String(r.dicomPath))) : '';
+            const pdfMissing = Boolean(r.resultPdfPath && !fs.existsSync(fp));
+            const dcmMissing = Boolean(r.dicomPath && !fs.existsSync(dp));
+            if ((pdfMissing || !r.resultPdfPath) && (dcmMissing || !r.dicomPath)) {
+                const info = getHealthDataRetentionInfo(r.pdfUploadedAt || r.referralDate);
+                if (info && info.isExpired) {
+                    r.resultPdfPath = null;
+                    r.dicomPath = null;
+                    r.pdfExpired = true;
+                    r.pdfDeletedAt = r.pdfDeletedAt || new Date().toISOString();
+                    dbChanged = true;
+                }
+            }
+        }
+
+        if (dbChanged) {
+            writeData(db);
+        }
+        if (deletedExpired > 0 || deletedCorrupt > 0) {
+            console.log(`[Retention-CRON] ${HEALTH_DATA_RETENTION_BUSINESS_DAYS} iş günü dolan ${deletedExpired} dosya silindi, ${deletedCorrupt} bozuk dosya temizlendi.`);
+        }
+    } catch (err) {
+        console.error('[Retention-CRON] Temizlik hatası:', err);
+    }
+};
+
 // CRON JOB SETUP
 const cron = require('node-cron');
-cron.schedule('0 2 * * *', () => {
-    // Delete files older than 30 days
-    const now = Date.now();
-    const thirtyDays = 30 * 24 * 60 * 60 * 1000;
-    if (require('fs').existsSync(pdfDir)) {
-        require('fs').readdirSync(pdfDir).forEach(file => {
-            const filePath = require('path').join(pdfDir, file);
-            const stats = require('fs').statSync(filePath);
-            if (now - stats.mtime.getTime() > thirtyDays) {
-                require('fs').unlinkSync(filePath);
-                console.log('Deleted old PDF:', file);
-            }
-        });
-    }
-});
+cron.schedule('0 2 * * *', cleanupExpiredHealthPdfs);
+setTimeout(cleanupExpiredHealthPdfs, 15000);
 
 cron.schedule('*/10 * * * *', async () => {
     if (isScraperActive) {
@@ -2304,18 +3607,20 @@ cron.schedule('*/10 * * * *', async () => {
     console.log('[CRON] Running Scrapers (every 10 mins) for all active institutions...');
     try {
         const db = readData();
-        const pendingReferrals = (db.referrals || []).filter((r: any) => r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || r.status === 'PARTIAL' || !r.resultPdfPath);
-        
+        const pendingReferrals = (db.referrals || []).filter((r: any) =>
+            !r.pdfExpired && (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || r.status === 'PARTIAL' || !r.resultPdfPath)
+        );
+
         for (const inst of (db.institutions || [])) {
             if (!inst.portalType || inst.portalType === 'NONE') continue;
             const refs = pendingReferrals.filter((r: any) => r.targetInstitutionId === inst.id);
-            const tcList = refs.map((r: any) => r.employee?.tcNo).filter(Boolean);
-            
+            const tcList = Array.from(new Set(refs.map((r: any) => r.employee?.tcNo).filter(Boolean)));
+
             let scrapedRecords: any[] = [];
             try {
                 if (inst.portalType === 'VETA') {
                     const { runVetaScraper } = require('./scrapers/index.ts');
-                    scrapedRecords = await runVetaScraper(inst.portalUrl, inst.portalUsername, inst.portalPassword, tcList.length > 0 ? tcList : undefined, 100);
+                    scrapedRecords = await runVetaScraper(inst.portalUrl, inst.portalUsername, inst.portalPassword, tcList.length > 0 ? tcList : undefined, 500);
                 } else if (inst.portalType === 'INFOMED') {
                     const { runInfomedScraper } = require('./scrapers/index.ts');
                     scrapedRecords = await runInfomedScraper(inst.portalUrl, inst.portalUsername, inst.portalPassword, tcList.length > 0 ? tcList : undefined, 500);
@@ -2325,108 +3630,7 @@ cron.schedule('*/10 * * * *', async () => {
             }
 
             if (scrapedRecords.length > 0) {
-                const freshDb = readData();
-                freshDb.referrals = freshDb.referrals || [];
-                let changed = false;
-                for (const rec of scrapedRecords) {
-                    // 1. Önce TC ve Kurum ID ile eşleştir
-                    let ref = freshDb.referrals.find((r: any) => 
-                        String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim() && 
-                        r.targetInstitutionId === inst.id && 
-                        (r.status === 'AWAITING_RESULT' || r.status === 'PENDING' || r.status === 'PARTIAL' || !r.resultPdfPath)
-                    ) || freshDb.referrals.find((r: any) => 
-                        String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim() && r.targetInstitutionId === inst.id
-                    );
-
-                    // 2. TC uyuşmazsa (telefon no, 11111111111 veya yazım hatası): İSİM + KURUM ile eşleştir
-                    if (!ref && rec.fullName) {
-                        const normName = (s: string) => (s || '').toLowerCase()
-                            .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's')
-                            .replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
-                            .replace(/[^a-z0-9]/g, '');
-                        const targetNorm = normName(rec.fullName);
-                        if (targetNorm.length >= 4) {
-                            ref = freshDb.referrals.find((r: any) => {
-                                if (r.targetInstitutionId !== inst.id) return false;
-                                if (r.resultPdfPath && r.status === 'COMPLETED') return false;
-                                return normName(r.employee?.fullName) === targetNorm;
-                            });
-                            if (ref) {
-                                console.log(`[Scraper-Match][CRON] İsim eşleşti: "${rec.fullName}" (Ref: ${ref.id}). Eski TC: "${ref.employee?.tcNo}" -> Doğrulanan TC: "${rec.tcNo}"`);
-                                // Eski TC aslında telefon numarasıysa, telefon alanına aktar
-                                if (ref.employee?.tcNo && ref.employee.tcNo.startsWith('05') && !ref.employee.phone) {
-                                    ref.employee.phone = ref.employee.tcNo;
-                                }
-                                if (ref.employee) {
-                                    ref.employee.tcNo = rec.tcNo;
-                                }
-                                changed = true;
-                            }
-                        }
-                    }
-
-                    if (ref) {
-                        if (rec.pdfPath) {
-                            ref.resultPdfPath = rec.pdfPath;
-                            if (rec.status === 'COMPLETED') {
-                                ref.status = 'COMPLETED';
-                                ref.completedExams = ref.exams || ['Sağlık Tetkikleri'];
-                                ref.pendingExams = [];
-                            } else if (rec.status === 'PARTIAL') {
-                                ref.status = 'PARTIAL'; // Kısmi ise PARTIAL bırak ki sonraki taramada güncel PDF çekilsin
-                            } else {
-                                ref.status = 'COMPLETED';
-                                ref.completedExams = ref.exams || ['Sağlık Tetkikleri'];
-                                ref.pendingExams = [];
-                            }
-                        } else {
-                            ref.status = rec.status || 'AWAITING_RESULT';
-                        }
-                        ref.lastCheckedAt = new Date().toISOString();
-                        changed = true;
-
-                        // Daha önce bu kişi için açılmış mükerrer sahipsiz dış kayıt varsa temizle
-                        const dupIdx = freshDb.referrals.findIndex((r: any) => 
-                            r.id !== ref.id &&
-                            Boolean(r.isExternalRecord) &&
-                            r.targetInstitutionId === inst.id &&
-                            String(r.employee?.tcNo || '').trim() === String(rec.tcNo || '').trim()
-                        );
-                        if (dupIdx !== -1) {
-                            console.log(`[Scraper-Match][CRON] Mükerrer dış kayıt silindi: ${freshDb.referrals[dupIdx].id}`);
-                            freshDb.referrals.splice(dupIdx, 1);
-                            changed = true;
-                        }
-                    } else if (rec.status && rec.tcNo) {
-                        const newId = Math.random().toString(36).substr(2, 9);
-                        const companyName = (rec.company && rec.company !== 'C1') 
-                            ? rec.company 
-                            : (inst.portalUsername === 'CANKAYA' ? 'ÇANKAYA OSGB' : inst.name);
-
-                        freshDb.referrals.push({
-                            id: newId,
-                            employee: {
-                                id: Math.random().toString(36).substr(2, 9),
-                                fullName: rec.fullName,
-                                tcNo: rec.tcNo,
-                                company: companyName
-                            },
-                            exams: ['Sağlık Tetkikleri'],
-                            completedExams: rec.pdfPath ? ['Sağlık Tetkikleri'] : [],
-                            pendingExams: rec.pdfPath ? [] : ['Sağlık Tetkikleri'],
-                            status: rec.pdfPath ? (rec.status === 'PARTIAL' ? 'PARTIAL' : 'COMPLETED') : 'AWAITING_RESULT',
-                            referralDate: parseDateToIso(rec.date),
-                            targetInstitutionId: inst.id,
-                            resultPdfPath: rec.pdfPath || null,
-                            isExternalRecord: true,
-                            notes: rec.pdfPath 
-                                ? 'Kurum portalından indirildi (Sonuç PDF Hazır)'
-                                : 'Kurum portalından tespit edildi (Sonuç Bekleniyor)'
-                        });
-                        changed = true;
-                    }
-                }
-                if (changed) writeData(freshDb);
+                mergeScrapedRecords(inst, scrapedRecords, '[Scraper-Match][CRON]');
             }
         }
     } finally {

@@ -1,12 +1,6 @@
-/*
- * Project: OSGB Tetkik Takip Sistemi
- * Copyright (C) 2026 szgn_emin
- * 
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License.
- */
-import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
+/* Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) <m.e.sezgin04@gmail.com>. Lisans: PolyForm Noncommercial 1.0.0 — Kaynak kod açıktır; yazılı izin olmadan satılamaz, ticari amaçla kullanılamaz veya ücretli bir sisteme dahil edilemez. */
+import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
+import { startActivityLogger, stopActivityLogger } from './utils/activityLogger';
 import { 
   LayoutDashboard, 
   Users, 
@@ -22,8 +16,10 @@ import {
   Loader2,
   LogOut,
   Building2,
-  ExternalLink
+  ExternalLink,
+  Clock
 } from 'lucide-react';
+import { getHealthDataRetentionInfo } from './utils/retention';
 import { ReferralList } from './components/ReferralList';
 import { StatsCards } from './components/StatsCards';
 import { EndOfDayReportModal } from './components/EndOfDayReportModal';
@@ -88,6 +84,23 @@ const App: React.FC = () => {
     }
     return false;
   });
+
+  // Saliseli Global Tıklama & Tuş Loglayıcı (sadece giriş yapıldığında aktif)
+  const activeTabRef = useRef<string>(activeTab);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      startActivityLogger(() => activeTabRef.current || 'dashboard');
+    } else {
+      stopActivityLogger();
+    }
+    return () => {
+      stopActivityLogger();
+    };
+  }, [isAuthenticated]);
 
   // Data States from Server
   const { referrals, companies, exams, institutions, transactions, appSettings, loading, reloadData } = useServerData(isAuthenticated);
@@ -635,20 +648,66 @@ const App: React.FC = () => {
                       <Stethoscope className="w-32 h-32 text-blue-500 opacity-80" />
                    </div>
                 )}
+
+                {(() => {
+                  const activePdfRefs = referrals.filter(r => r.resultPdfPath && !r.pdfExpired);
+                  const expiringSoon = activePdfRefs
+                    .map(r => getHealthDataRetentionInfo(r.pdfUploadedAt || r.referralDate))
+                    .filter((x): x is NonNullable<typeof x> => Boolean(x))
+                    .sort((a, b) => a.remainingBusinessDays - b.remainingBusinessDays)[0];
+                  return (
+                    <div className="max-w-xl w-full bg-slate-900/80 border border-slate-800 rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+                      <div className="flex items-start gap-3">
+                        <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 shrink-0">
+                          <Clock className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-bold text-slate-200">
+                            Sağlık Verisi Saklama Süresi: 30 İş Günü
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            Sunucuya yüklenen sağlık PDF raporları 30 iş günü sonunda otomatik olarak silinir.
+                            {activePdfRefs.length > 0 && ` (Aktif rapor: ${activePdfRefs.length})`}
+                          </div>
+                        </div>
+                      </div>
+                      {expiringSoon && (
+                        <div className={`px-3 py-1.5 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 ${
+                          expiringSoon.remainingBusinessDays <= 3
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                            : expiringSoon.remainingBusinessDays <= 10
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        }`}>
+                          En yakın silinme: {expiringSoon.remainingBusinessDays === 0 ? 'Son gün' : `${expiringSoon.remainingBusinessDays} iş günü`} ({expiringSoon.expiresAtDisplay})
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 
               </div>
             )}
 
             {activeTab === 'referrals' && (
-              <div className="h-full flex flex-col">
-                 <ReferralList 
-                    referrals={filteredReferrals} 
-                    institutions={institutions}
-                    onUpdateStatus={handleUpdateStatus} 
-                    onDelete={handleDelete}
-                    onEdit={handleEditReferral}
-                    onPrint={handlePrintReferral}
-                  />
+              <div className="h-full flex flex-col space-y-3">
+                 <div className="px-4 py-2.5 bg-slate-900/90 border border-slate-800 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                   <div className="flex items-center gap-2 text-slate-300">
+                     <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                     <span>Sunucuya yüklenen sağlık verileri <strong>30 iş günü</strong> sonrasında otomatik silinir.</span>
+                   </div>
+                   <span className="text-[11px] text-slate-400">Aktif sağlık PDF: <strong className="text-emerald-400">{referrals.filter(r => r.resultPdfPath && !r.pdfExpired).length}</strong></span>
+                 </div>
+                 <div className="flex-1 min-h-0">
+                   <ReferralList 
+                      referrals={filteredReferrals} 
+                      institutions={institutions}
+                      onUpdateStatus={handleUpdateStatus} 
+                      onDelete={handleDelete}
+                      onEdit={handleEditReferral}
+                      onPrint={handlePrintReferral}
+                    />
+                 </div>
               </div>
             )}
 

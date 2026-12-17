@@ -1,15 +1,8 @@
-/*
- * Project: OSGB Tetkik Takip Sistemi
- * Copyright (C) 2026 szgn_emin
- * 
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License.
- */
+/* Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) <m.e.sezgin04@gmail.com>. Lisans: PolyForm Noncommercial 1.0.0 — Kaynak kod açıktır; yazılı izin olmadan satılamaz, ticari amaçla kullanılamaz veya ücretli bir sisteme dahil edilemez. */
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { validateTcKimlik } from '../utils/tcValidator';
 import { ArrowLeft, ArrowRight, Building2, User, Stethoscope, ShieldCheck, Receipt, Save, Search, Check, ChevronDown, X, MapPin, AlertCircle, CreditCard, Banknote, Trash2 } from 'lucide-react';
-import { Referral, Status, Company, HazardClass, ExamDefinition, MedicalInstitution, AppSettings, turkishIncludes } from '../types';
+import { Referral, Status, Company, CompanySubUnit, HazardClass, ExamDefinition, MedicalInstitution, AppSettings, turkishIncludes } from '../types';
 
 interface NewReferralViewProps {
   onClose: () => void;
@@ -62,6 +55,7 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
   const [companySearchTerm, setCompanySearchTerm] = useState('');
   const [isCompanyDropdownOpen, setIsCompanyDropdownOpen] = useState(false);
   const [selectedCompanyData, setSelectedCompanyData] = useState<Company | null>(null);
+  const [selectedSubUnitData, setSelectedSubUnitData] = useState<CompanySubUnit | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Institution & Exam State
@@ -120,8 +114,15 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
         if (foundCompany) {
             setSelectedCompanyData(foundCompany);
             setCompanySearchTerm(foundCompany.name);
+            const matchedSub = (foundCompany.subUnits || []).find(
+              su => su.id === initialData.subUnitId ||
+                (initialData.subUnitName && su.name === initialData.subUnitName) ||
+                (initialData.employee?.department && su.name === initialData.employee.department)
+            ) || null;
+            setSelectedSubUnitData(matchedSub);
         } else {
             setSelectedCompanyData(null);
+            setSelectedSubUnitData(null);
             setCompanySearchTerm(companyName);
         }
 
@@ -140,6 +141,7 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
             setPhone('');
             setCompanySearchTerm('');
             setSelectedCompanyData(null);
+            setSelectedSubUnitData(null);
             setSelectedExamIds([]);
             setSelectedInstitutionId('');
             setNotes('');
@@ -235,7 +237,10 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
 
   // Search Filters
   const filteredCompanies = companies.filter(c => 
-    !c.isPassive && turkishIncludes(c.name, companySearchTerm)
+    !c.isPassive && (
+      turkishIncludes(c.name, companySearchTerm) ||
+      Boolean(c.subUnits?.some(su => turkishIncludes(su.name, companySearchTerm)))
+    )
   );
 
   // Dropdown Click Outside
@@ -271,6 +276,13 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
     setEstimatedCost(totalCost);
   }, [selectedExamIds, exams, isExternalRecord]);
 
+  const effectiveDefaultExams = useMemo(() => {
+      if (selectedSubUnitData?.defaultExams && selectedSubUnitData.defaultExams.length > 0) {
+          return selectedSubUnitData.defaultExams;
+      }
+      return selectedCompanyData?.defaultExams || [];
+  }, [selectedSubUnitData, selectedCompanyData]);
+
   // Sort Exams (Selected first, then Defaults, then Alphabetical)
   const sortedExams = useMemo(() => {
       const currentSelected = selectedExamIds || [];
@@ -280,40 +292,53 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
           if (aIsSelected && !bIsSelected) return -1;
           if (!aIsSelected && bIsSelected) return 1;
 
-          const aIsDefault = selectedCompanyData?.defaultExams?.includes(a.name) || false;
-          const bIsDefault = selectedCompanyData?.defaultExams?.includes(b.name) || false;
+          const aIsDefault = effectiveDefaultExams.includes(a.name);
+          const bIsDefault = effectiveDefaultExams.includes(b.name);
           if (aIsDefault && !bIsDefault) return -1;
           if (!aIsDefault && bIsDefault) return 1;
           
           return a.name.localeCompare(b.name);
       });
-  }, [exams, selectedCompanyData, selectedExamIds]);
+  }, [exams, effectiveDefaultExams, selectedExamIds]);
+
+  const applyCompanyDefaults = (company: Company, subUnit: CompanySubUnit | null) => {
+      const nextExams = (subUnit?.defaultExams && subUnit.defaultExams.length > 0)
+          ? [...subUnit.defaultExams]
+          : [...(company.defaultExams || [])];
+      if (!initialData && isEkgRecommended && !nextExams.includes('EKG')) {
+          nextExams.push('EKG');
+      }
+      setSelectedExamIds(nextExams);
+      setPaymentMethod(subUnit?.defaultPaymentMethod || company.defaultPaymentMethod || 'INVOICE');
+      setSelectedInstitutionId(subUnit?.forcedInstitutionId || company.forcedInstitutionId || '');
+  };
 
   // Handlers
   const handleSelectCompany = (company: Company) => {
       setSelectedCompanyData(company);
+      setSelectedSubUnitData(null);
       setCompanySearchTerm(company.name);
       setIsCompanyDropdownOpen(false);
-      
-      // Load Defaults and prices for the selected company immediately
-      setSelectedExamIds(company.defaultExams || []);
-      setPaymentMethod(company.defaultPaymentMethod || 'INVOICE');
-      if (company.forcedInstitutionId) {
-          setSelectedInstitutionId(company.forcedInstitutionId);
-      } else {
-          setSelectedInstitutionId('');
+      applyCompanyDefaults(company, null);
+  };
+
+  const handleSelectSubUnit = (subUnit: CompanySubUnit | null) => {
+      setSelectedSubUnitData(subUnit);
+      if (selectedCompanyData) {
+          applyCompanyDefaults(selectedCompanyData, subUnit);
       }
   };
 
   const handleClearCompany = () => {
       setSelectedCompanyData(null);
+      setSelectedSubUnitData(null);
       setCompanySearchTerm('');
       setSelectedExamIds([]);
       setSelectedInstitutionId('');
   };
 
   const toggleExam = (examName: string) => {
-    const isDefault = selectedCompanyData?.defaultExams.includes(examName);
+    const isDefault = effectiveDefaultExams.includes(examName);
     const isSelected = selectedExamIds.includes(examName);
 
     if (isDefault && isSelected) {
@@ -342,6 +367,8 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
     const newReferral: Referral = {
       id: referralId,
       companyId: selectedCompanyData ? selectedCompanyData.id : (initialData?.companyId || undefined),
+      subUnitId: selectedSubUnitData?.id || undefined,
+      subUnitName: selectedSubUnitData?.name || undefined,
       employee: {
         id: employeeId,
         fullName: fullName.trim(),
@@ -353,14 +380,15 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
         address: address || 'Belirtilmedi',
         company: selectedCompanyData ? selectedCompanyData.name : (companySearchTerm.trim() || (isExternalRecord ? 'Dışarıdan Tetkik' : 'Belirtilmedi')),
         companyId: selectedCompanyData ? selectedCompanyData.id : (initialData?.companyId || initialData?.employee?.companyId || undefined),
+        department: selectedSubUnitData?.name || initialData?.employee?.department || undefined,
       },
       exams: isExternalRecord ? [] : (selectedExamIds || []),
       status: initialData?.status ? initialData.status : (matchingExternal?.resultPdfPath ? (matchingExternal.status || Status.COMPLETED) : (isExternalRecord ? Status.AWAITING_RESULT : Status.PENDING)),
       referralDate: initialData?.referralDate || new Date().toISOString(),
       notes: notes || undefined,
       notesShow,
-      doctorName: selectedCompanyData?.assignedDoctor || initialData?.doctorName,
-      specialistName: selectedCompanyData?.assignedSpecialist || initialData?.specialistName,
+      doctorName: selectedSubUnitData?.assignedDoctor || selectedCompanyData?.assignedDoctor || initialData?.doctorName,
+      specialistName: selectedSubUnitData?.assignedSpecialist || selectedCompanyData?.assignedSpecialist || initialData?.specialistName,
       totalPrice: isExternalRecord ? 0 : estimatedPrice,
       totalCost: isExternalRecord ? 0 : estimatedCost,
       paymentMethod: isExternalRecord ? 'INVOICE' : selectedMethod,
@@ -393,6 +421,72 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
         <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${styles[hazard]}`}>
             {hazard}
         </span>
+    );
+  };
+
+  const renderSubUnitAndPersonnelInfo = () => {
+    if (!selectedCompanyData && !initialData) return null;
+    const subUnits = selectedCompanyData?.subUnits || [];
+    const activeDoctor = selectedSubUnitData?.assignedDoctor || selectedCompanyData?.assignedDoctor || initialData?.doctorName || '-';
+    const activeSpecialist = selectedSubUnitData?.assignedSpecialist || selectedCompanyData?.assignedSpecialist || initialData?.specialistName || '-';
+    const activeHazard = selectedSubUnitData?.hazardClass || selectedCompanyData?.hazardClass;
+
+    return (
+      <>
+        {subUnits.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-slate-800 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-amber-300">Alt Meslek / Birim Seçimi</span>
+              {activeHazard && getHazardBadge(activeHazard)}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleSelectSubUnit(null)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+                  !selectedSubUnitData
+                    ? 'bg-blue-600 border-blue-500 text-white shadow'
+                    : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                Ana Firma (Genel)
+              </button>
+              {subUnits.map(su => {
+                const active = selectedSubUnitData?.id === su.id;
+                return (
+                  <button
+                    key={su.id}
+                    type="button"
+                    onClick={() => handleSelectSubUnit(su)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all flex items-center gap-1 ${
+                      active
+                        ? 'bg-amber-600 border-amber-500 text-white shadow'
+                        : 'bg-slate-950 border-slate-700 text-amber-200/80 hover:border-amber-500/50'
+                    }`}
+                  >
+                    <span>{su.name}</span>
+                    {su.hazardClass && (
+                      <span className="text-[9px] opacity-80">({su.hazardClass.split(' ')[0]})</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        <div className="mt-3 pt-3 border-t border-slate-800 space-y-2">
+          <div className="flex items-center text-xs">
+            <Stethoscope className="w-3.5 h-3.5 text-blue-400 mr-2 shrink-0" />
+            <span className="text-slate-400 w-20">İşyeri Hekimi:</span>
+            <span className="text-slate-200 font-medium truncate">{activeDoctor}</span>
+          </div>
+          <div className="flex items-center text-xs">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 mr-2 shrink-0" />
+            <span className="text-slate-400 w-20">İSG Uzmanı:</span>
+            <span className="text-slate-200 font-medium truncate">{activeSpecialist}</span>
+          </div>
+        </div>
+      </>
     );
   };
 
@@ -562,25 +656,8 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                       )}
                     </div>
 
-                    {/* Atalı Uzman ve Hekim Bilgisi */}
-                    {(selectedCompanyData || initialData) && (
-                      <div className="mt-3 pt-3 border-t border-slate-800 space-y-2">
-                        <div className="flex items-center text-xs">
-                          <Stethoscope className="w-3.5 h-3.5 text-blue-400 mr-2 shrink-0" />
-                          <span className="text-slate-400 w-20">İşyeri Hekimi:</span>
-                          <span className="text-slate-200 font-medium truncate">
-                            {selectedCompanyData?.assignedDoctor || initialData?.doctorName || '-'}
-                          </span>
-                        </div>
-                        <div className="flex items-center text-xs">
-                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 mr-2 shrink-0" />
-                          <span className="text-slate-400 w-20">İSG Uzmanı:</span>
-                          <span className="text-slate-200 font-medium truncate">
-                            {selectedCompanyData?.assignedSpecialist || initialData?.specialistName || '-'}
-                          </span>
-                        </div>
-                      </div>
-                    )}
+                    {/* Alt Meslek / Birim Seçimi & Atalı Uzman / Hekim */}
+                    {renderSubUnitAndPersonnelInfo()}
                   </div>
 
                   {/* Dışarıdan Kayıt Checkbox */}
@@ -707,7 +784,7 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {sortedExams.map(exam => {
                         const isSelected = selectedExamIds.includes(exam.name);
-                        const isDefault = selectedCompanyData?.defaultExams.includes(exam.name);
+                        const isDefault = effectiveDefaultExams.includes(exam.name);
                         const isEkgAndMandatory = !initialData && isEkgRecommended && exam.name === 'EKG';
                         
                         return (
@@ -1003,25 +1080,8 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                   )}
                 </div>
 
-                {/* Atalı Uzman ve Hekim Bilgisi */}
-                {(selectedCompanyData || initialData) && (
-                  <div className="mt-3 pt-3 border-t border-slate-800 space-y-2">
-                    <div className="flex items-center text-xs">
-                      <Stethoscope className="w-3.5 h-3.5 text-blue-400 mr-2 shrink-0" />
-                      <span className="text-slate-400 w-20">İşyeri Hekimi:</span>
-                      <span className="text-slate-200 font-medium truncate">
-                        {selectedCompanyData?.assignedDoctor || initialData?.doctorName || '-'}
-                      </span>
-                    </div>
-                    <div className="flex items-center text-xs">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 mr-2 shrink-0" />
-                      <span className="text-slate-400 w-20">İSG Uzmanı:</span>
-                      <span className="text-slate-200 font-medium truncate">
-                        {selectedCompanyData?.assignedSpecialist || initialData?.specialistName || '-'}
-                      </span>
-                        </div>
-                      </div>
-                    )}
+                {/* Alt Meslek / Birim Seçimi & Atalı Uzman / Hekim */}
+                {renderSubUnitAndPersonnelInfo()}
               </div>
 
               {/* Dışarıdan Kayıt Checkbox */}
@@ -1181,7 +1241,7 @@ export const NewReferralView: React.FC<NewReferralViewProps> = ({
                   <div className="grid grid-cols-2 gap-2">
                     {sortedExams.map(exam => {
                       const isSelected = selectedExamIds.includes(exam.name);
-                      const isDefault = selectedCompanyData?.defaultExams.includes(exam.name);
+                      const isDefault = effectiveDefaultExams.includes(exam.name);
                       const isEkgAndMandatory = !initialData && isEkgRecommended && exam.name === 'EKG';
                       
                       return (

@@ -177,15 +177,11 @@ pm2 restart osgb-tetkik
 4.  Dalınızı Push'layın (`git push origin feature/YeniOzellik`).
 5.  Bir Pull Request oluşturun.
 
-## 📄 Lisans
+## Lisans ve Telif Hakkı
 
-Bu proje **GNU General Public License v3.0** lisansı ile yayınlanmıştır.
+Bu yazılımın tüm fikri ve mali hakları **Mehmet Emin Sezgin (`szgn_emin`, `m.e.sezgin04@gmail.com`)** tarafına aittir ve **[PolyForm Noncommercial License 1.0.0](LICENSE)** koşulları altında açık kaynak olarak yayınlanmaktadır.
 
-```text
-Project: OSGB Tetkik Takip Sistemi
-Copyright (C) 2026 szgn_emin
+> **TİCARİ SATIŞ VE SİSTEME DAHİL EDEREK PAZARLAMA YASAĞI:**
+> Kaynak kodları incelenebilir ve yazarın yazılı izni kapsamındaki ticari olmayan / yetkili kurum içi amaçlarla kullanılabilir. Ancak bu yazılımın, kaynak kodlarının veya türevlerinin **yazılı izin olmaksızın satılması, kiralanması, ücretli SaaS/hizmet olarak sunulması ya da başka bir sisteme dahil edilerek para karşılığı satılması KESİNLİKLE YASAKTIR.**
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License.
-```
+<sub>Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) &lt;m.e.sezgin04@gmail.com&gt;. Tüm hakları saklıdır.</sub>

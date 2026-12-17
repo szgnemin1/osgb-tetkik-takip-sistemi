@@ -1,11 +1,4 @@
-/*
- * Project: OSGB Tetkik Takip Sistemi
- * Copyright (C) 2026 szgn_emin
- * 
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License.
- */
+/* Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) <m.e.sezgin04@gmail.com>. Lisans: PolyForm Noncommercial 1.0.0 — Kaynak kod açıktır; yazılı izin olmadan satılamaz, ticari amaçla kullanılamaz veya ücretli bir sisteme dahil edilemez. */
 import React from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Referral, MedicalInstitution, AppSettings } from '../types';

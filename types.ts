@@ -1,12 +1,4 @@
-/*
- * Project: OSGB Tetkik Takip Sistemi
- * Copyright (C) 2026 szgn_emin
- * 
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License.
- */
-
+/* Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) <m.e.sezgin04@gmail.com>. Lisans: PolyForm Noncommercial 1.0.0 — Kaynak kod açıktır; yazılı izin olmadan satılamaz, ticari amaçla kullanılamaz veya ücretli bir sisteme dahil edilemez. */
 export enum Status {
   PENDING = 'PENDING',       // Bekliyor (Henüz gitmedi)
   AT_HOSPITAL = 'AT_HOSPITAL', // Hastanede / Tetkikte
@@ -56,6 +48,18 @@ export enum HazardClass {
   VERY_DANGEROUS = 'Çok Tehlikeli'
 }
 
+export interface CompanySubUnit {
+  id: string;
+  name: string;
+  hazardClass?: HazardClass;
+  assignedDoctor?: string;
+  assignedSpecialist?: string;
+  defaultExams?: string[];
+  defaultPaymentMethod?: 'CASH' | 'POS' | 'INVOICE';
+  forcedInstitutionId?: string;
+  notes?: string;
+}
+
 export interface Company {
   id: string;
   name: string;
@@ -67,6 +71,7 @@ export interface Company {
   forcedInstitutionId?: string; // Eğer varsa, bu firma sadece bu kuruma sevk edilebilir
   portalPassword?: string;      // Firma portalı giriş şifresi
   isPassive?: boolean;          // Pasife alınan firmalar yeni sevk ekranında görünmez
+  subUnits?: CompanySubUnit[];  // Alt meslek / birim / şube tanımları
 }
 
 export interface Employee {
@@ -86,6 +91,8 @@ export interface Employee {
 export interface Referral {
   id: string;
   companyId?: string;
+  subUnitId?: string;
+  subUnitName?: string;
   employee: Employee;
   exams: string[]; // Changed to string[]
   status: Status;
@@ -104,9 +111,20 @@ export interface Referral {
   odealTransactionId?: string;
   odealStatus?: string;
   resultPdfPath?: string;
+  dicomPath?: string;
+  protocolId?: string;
+  pdfUploadedAt?: string;
+  pdfExpired?: boolean;
+  pdfDeletedAt?: string;
   lastCheckedAt?: string;
   completedExams?: string[];
   pendingExams?: string[];
+  // Sertifika (ProCertify) 4 Aşamalı İş Akışı Alanları
+  doctorApproved?: boolean;
+  doctorApprovedAt?: string;
+  certificateCompleted?: boolean;
+  certificateCompletedAt?: string;
+  certificateSerialNos?: string[];
 }
 
 export interface Stats {
@@ -158,7 +176,8 @@ export interface AppSettings {
   telegramCustomReportEndDay2?: number;
   telegramReportHour2?: number;
   telegramLastReportSent2?: string;
-
+  specialists?: string[];
+  doctors?: string[];
 }
 
 /**

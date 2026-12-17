@@ -1,7 +1,9 @@
+/* Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) <m.e.sezgin04@gmail.com>. Lisans: PolyForm Noncommercial 1.0.0 — Kaynak kod açıktır; yazılı izin olmadan satılamaz, ticari amaçla kullanılamaz veya ücretli bir sisteme dahil edilemez. */
 import { chromium } from 'playwright';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
+import { isOlderThanRetentionWindow } from '../utils/retention';
 
 export interface ScrapedRecord {
   tcNo: string;
@@ -11,7 +13,41 @@ export interface ScrapedRecord {
   company?: string;
   status: 'COMPLETED' | 'PARTIAL' | 'AWAITING_RESULT' | 'ERROR';
   pdfPath?: string;
+  dicomPath?: string;
   institutionType: 'VETA' | 'INFOMED';
+}
+
+function normTrStatus(s: any): string {
+  return String(s || '')
+    .replace(/İ/g, 'i').replace(/I/g, 'i').replace(/ı/g, 'i')
+    .replace(/Ş/g, 's').replace(/ş/g, 's')
+    .replace(/Ğ/g, 'g').replace(/ğ/g, 'g')
+    .replace(/Ü/g, 'u').replace(/ü/g, 'u')
+    .replace(/Ö/g, 'o').replace(/ö/g, 'o')
+    .replace(/Ç/g, 'c').replace(/ç/g, 'c')
+    .toLowerCase().replace(/\u0307/g, '').replace(/\s+/g, ' ').trim();
+}
+
+export function isValidPdfBuffer(buf: Buffer | null | undefined): boolean {
+  return Boolean(buf && buf.length > 1000 && buf.slice(0, 5).toString('utf8').startsWith('%PDF'));
+}
+
+export function isValidPdfFile(filePath: string): boolean {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const st = fs.statSync(filePath);
+    if (st.size <= 1000) return false;
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const head = Buffer.alloc(5);
+      fs.readSync(fd, head, 0, 5, 0);
+      return head.toString('utf8').startsWith('%PDF');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (_) {
+    return false;
+  }
 }
 
 function ensurePdfDir(): string {
@@ -20,6 +56,36 @@ function ensurePdfDir(): string {
     fs.mkdirSync(pdfDir, { recursive: true });
   }
   return pdfDir;
+}
+
+function ensureDcmDir(): string {
+  const dcmDir = path.join(process.cwd(), 'uploads/dicoms');
+  if (!fs.existsSync(dcmDir)) {
+    fs.mkdirSync(dcmDir, { recursive: true });
+  }
+  return dcmDir;
+}
+
+export function isValidDcmBuffer(buf: Buffer | null | undefined): boolean {
+  return Boolean(buf && buf.length > 512 && buf.slice(128, 132).toString('ascii') === 'DICM');
+}
+
+export function isValidDcmFile(filePath: string): boolean {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const st = fs.statSync(filePath);
+    if (st.size <= 512) return false;
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const head = Buffer.alloc(132);
+      const readBytes = fs.readSync(fd, head, 0, 132, 0);
+      return readBytes === 132 && head.slice(128, 132).toString('ascii') === 'DICM';
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (_) {
+    return false;
+  }
 }
 
 function formatDate(d: Date): string {
@@ -85,10 +151,12 @@ export const runVetaScraper = async (
   username: string,
   password: string,
   targetTcs?: string[],
-  limit: number = 50
+  limit: number = 500
 ): Promise<ScrapedRecord[]> => {
   const targetUrl = portalUrl || 'https://yonetimakademi.veta.com.tr/account/login';
+  console.log(`[Scraper:VETA] Starting scraper for: ${targetUrl}`);
   const pdfDir = ensurePdfDir();
+  const dcmDir = ensureDcmDir();
   const results: ScrapedRecord[] = [];
   const browser = await launchChromiumBrowser();
   const context = await browser.newContext({ acceptDownloads: true });
@@ -98,132 +166,206 @@ export const runVetaScraper = async (
     await page.fill("input[name*='User' i], input[type='text']", username);
     await page.fill("input[type='password']", password);
     await page.click("button[type='submit'], input[type='submit']");
-    await page.waitForLoadState('networkidle', { timeout: 60000 });
-    // Grid'in yüklenmesini bekle
-    await page.waitForSelector('table tbody tr', { timeout: 15000 }).catch(() => null);
-    
-    // DevExtreme DataGrid pageSize artırmayı dene (Varsa tek sayfada 500 yükle)
-    await page.evaluate(() => {
+    await page.waitForLoadState('networkidle', { timeout: 60000 }).catch(() => null);
+    await page.waitForSelector('#GrdIlsMaster', { timeout: 20000 }).catch(() => null);
+
+    // Tarih filtresini son 50 takvim gününe (~35+ iş günü) genişlet ve Listele'ye tıkla
+    const startDt = new Date();
+    startDt.setDate(startDt.getDate() - 50);
+    await page.evaluate((isoDate) => {
       try {
         const $ = (window as any).$;
-        if ($ && $('.dx-datagrid').length > 0) {
-          const grid = $('.dx-datagrid').dxDataGrid('instance');
-          if (grid) grid.pageSize(500);
+        if (!$) return;
+        $('.dx-datebox').each((idx: number, el: any) => {
+          if (idx === 0) {
+            const inst = $(el).data('dxDateBox');
+            if (inst) inst.option('value', new Date(isoDate));
+          }
+        });
+      } catch (_) {}
+    }, startDt.toISOString());
+
+    const listBtn = page.locator('.dx-button:has-text("Listele")').first();
+    if ((await listBtn.count()) > 0) {
+      await listBtn.click().catch(() => null);
+      await page.waitForTimeout(2000);
+      await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => null);
+    }
+
+    // Gerçek DevExtreme grid bileşeninden kayıtları çek (pageSize 500)
+    const rawItems: Array<{
+      recordId: string;
+      dateStr: string;
+      company: string;
+      tcNo: string;
+      fullName: string;
+      statusText: string;
+    }> = await page.evaluate(async () => {
+      try {
+        const $ = (window as any).$;
+        const gridEl = $ ? $('#GrdIlsMaster') : null;
+        const grid = gridEl && gridEl.length > 0 ? gridEl.dxDataGrid('instance') : null;
+        if (grid) {
+          grid.pageSize(500);
+          await new Promise(r => setTimeout(r, 1500));
+          const ds = grid.getDataSource();
+          const items = ds ? (ds.items() || []) : [];
+          if (items.length > 0) {
+            return items.map((it: any) => ({
+              recordId: String(it.Id ?? it.MURID ?? '').trim(),
+              dateStr: String(it.TARIH ?? '').trim(),
+              company: String(it.FIRMAADI ?? '').trim(),
+              tcNo: String(it.TCNO ?? '').trim(),
+              fullName: String(it.ISIM ?? '').trim(),
+              statusText: String(it.ONAYDURUM ?? '').trim(),
+            }));
+          }
         }
       } catch (_) {}
+
+      // Fallback: DOM tablosundan oku
+      const out: any[] = [];
+      const rows = document.querySelectorAll('#GrdIlsMaster table.dx-datagrid-table tbody tr.dx-data-row');
+      rows.forEach((tr: any) => {
+        const tds = tr.querySelectorAll('td');
+        if (tds.length >= 6) {
+          out.push({
+            recordId: (tds[0].innerText || '').trim(),
+            dateStr: (tds[1].innerText || '').trim(),
+            company: (tds[2].innerText || '').trim(),
+            tcNo: (tds[3].innerText || '').trim(),
+            fullName: (tds[4].innerText || '').trim(),
+            statusText: (tds[5].innerText || '').trim(),
+          });
+        }
+      });
+      return out;
     });
-    await page.waitForTimeout(2000);
-    await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => null);
+
+    console.log(`[Scraper:VETA] Found ${rawItems.length} rows in GrdIlsMaster.`);
+
+    const targetSet = new Set((targetTcs || []).map(t => String(t || '').trim()).filter(Boolean));
+    let orderedItems = rawItems;
+    if (targetSet.size > 0) {
+      const prioritized = rawItems.filter(r => targetSet.has(r.tcNo));
+      const others = rawItems.filter(r => !targetSet.has(r.tcNo));
+      orderedItems = [...prioritized, ...others];
+    }
+
+    const cookies = await context.cookies();
+    const cookieHeader = cookies.map(c => `${c.name}=${c.value}`).join('; ');
+    const fetch = require('node-fetch');
+    const currentPageUrl = page.url() || targetUrl;
 
     let processed = 0;
-    let pageNum = 1;
-    let hasMorePages = true;
-
-    while (hasMorePages && processed < limit) {
-      const rows = await page.locator('table tbody tr').all();
-      for (let i = 0; i < rows.length; i++) {
-        if (processed >= limit) break;
-        const row = rows[i];
-        const cells = await row.locator('td').all();
-        if (cells.length < 6) continue;
-        const recordId = (await cells[0].innerText()).trim();
-        const dateStr = (await cells[1].innerText()).trim();
-        const company = cells.length > 2 ? (await cells[2].innerText()).trim() : '';
-        const tc = (await cells[3].innerText()).trim();
-        const name = (await cells[4].innerText()).trim();
-        const statusText = (await cells[5].innerText()).trim().toLowerCase();
-        if (!tc || tc.length < 10) continue;
-        if (recordId.toLowerCase().includes('kay') || tc.toLowerCase().includes('kimlik')) continue;
-        const downloadLink = row.locator("a[href*='PdfRaporGoster'], a[href*='GetPdfRapor']").first();
-        const hasDownload = (await downloadLink.count()) > 0;
-        if (hasDownload) {
-          const href = await downloadLink.getAttribute('href');
-          const cleanTc = sanitizeFilenamePart(tc);
-          const cleanRecordId = sanitizeFilenamePart(recordId);
-          const pdfFileName = `${cleanTc}_${cleanRecordId}.pdf`;
-          const filePath = path.join(pdfDir, pdfFileName);
-          const webPdfPath = `/uploads/pdfs/${pdfFileName}`;
-          const existingSize = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
-          const hasExistingPdf = existingSize > 1000;
-          const isTarget = Boolean(targetTcs && targetTcs.includes(tc));
-          const isCompleted = statusText.includes('bitmi');
-          // Tamamlanmış PDF zaten varsa ve hedef değilse tekrar indirme
-          if (hasExistingPdf && !isTarget) {
-            results.push({
-              tcNo: tc,
-              fullName: name,
-              protocolId: recordId,
-              date: dateStr,
-              company: company,
-              status: isCompleted ? 'COMPLETED' : 'PARTIAL',
-              pdfPath: webPdfPath,
-              institutionType: 'VETA'
-            });
-            processed++;
-            continue;
-          }
-          // PDF indir
-          try {
-            const downloadPromise = page.waitForEvent('download', { timeout: 30000 }).catch(() => null);
-            await downloadLink.click();
-            const download = await downloadPromise;
-            if (download) {
-              await download.saveAs(filePath);
-            } else if (href) {
-              const fullUrl = new URL(href, targetUrl).toString();
-              const cookies = await context.cookies();
-              const cookieHeader = cookies.map(c => `${c.name}=${c.value}`).join('; ');
-              const fetch = require('node-fetch');
-              const res = await fetch(fullUrl, { headers: { Cookie: cookieHeader } });
-              const buf = await res.buffer();
-              if (buf && buf.length > 1000) {
-                if (buf.length >= existingSize || isCompleted || !hasExistingPdf) {
-                  fs.writeFileSync(filePath, buf);
-                }
-              }
-            }
-            if (fs.existsSync(filePath) && fs.statSync(filePath).size > 1000) {
-              results.push({
-                tcNo: tc,
-                fullName: name,
-                protocolId: recordId,
-                date: dateStr,
-                company: company,
-                status: isCompleted ? 'COMPLETED' : 'PARTIAL',
-                pdfPath: webPdfPath,
-                institutionType: 'VETA'
-              });
-              processed++;
-            }
-          } catch (downloadErr) {
-            console.error(`[Scraper:VETA] Download error for ${tc}:`, downloadErr);
-          }
-        }
-      }
-
-      // DevExtreme sonraki sayfa kontrolü
+    for (const item of orderedItems) {
       if (processed >= limit) break;
-      const nextBtn = page.locator('.dx-navigate-button.dx-next-button, .dx-page-next');
-      if (await nextBtn.count() > 0) {
-        const nextClass = (await nextBtn.getAttribute('class')) || '';
-        if (nextClass.includes('dx-button-disable') || nextClass.includes('dx-state-disabled')) {
-          hasMorePages = false;
-        } else {
-          await nextBtn.click();
-          await page.waitForTimeout(1500);
-          await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => null);
-          pageNum++;
-          if (pageNum > 25) break; // Maksimum 25 sayfa
-        }
-      } else {
-        hasMorePages = false;
+      const tc = String(item.tcNo || '').trim();
+      const recordId = String(item.recordId || '').trim();
+      if (!tc || tc.length < 10 || !recordId) continue;
+      if (isOlderThanRetentionWindow(item.dateStr)) continue;
+
+      const normSt = normTrStatus(item.statusText);
+      const isCompleted = normSt.includes('bitmi');
+      const isPartialStatus = normSt.includes('eksik');
+
+      const normComp = normTrStatus(item.company);
+      const cleanCompany = (normComp === 'cankaya' || normComp === 'cankaya osgb') ? '' : item.company;
+
+      const cleanTc = sanitizeFilenamePart(tc);
+      const cleanRecordId = sanitizeFilenamePart(recordId);
+      const pdfFileName = `${cleanTc}_${cleanRecordId}.pdf`;
+      const filePath = path.join(pdfDir, pdfFileName);
+      const webPdfPath = `/uploads/pdfs/${pdfFileName}`;
+
+      if (fs.existsSync(filePath) && !isValidPdfFile(filePath)) {
+        try { fs.unlinkSync(filePath); } catch (_) {}
       }
+
+      const existingSize = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
+      const hasValidExistingPdf = isValidPdfFile(filePath);
+      const isTarget = targetSet.has(tc);
+
+      const dcmFileName = `${cleanTc}_${cleanRecordId}.dcm`;
+      const dcmFilePath = path.join(dcmDir, dcmFileName);
+      const webDcmPath = `/uploads/dicoms/${dcmFileName}`;
+      if (fs.existsSync(dcmFilePath) && !isValidDcmFile(dcmFilePath)) {
+        try { fs.unlinkSync(dcmFilePath); } catch (_) {}
+      }
+
+      if (!isValidDcmFile(dcmFilePath)) {
+        try {
+          const dcmEndpoint = new URL(`/vmssonuc/GetDcm?id=${encodeURIComponent(recordId)}&Grup=1`, currentPageUrl).toString();
+          const dRes = await fetch(dcmEndpoint, { headers: { Cookie: cookieHeader }, timeout: 35000 });
+          if (dRes.ok) {
+            const dBuf: Buffer = await dRes.buffer();
+            if (isValidDcmBuffer(dBuf)) {
+              fs.writeFileSync(dcmFilePath, dBuf);
+              console.log(`[Scraper:VETA] Saved DCM for ${item.fullName} (${tc}): ${dcmFileName}`);
+            }
+          }
+        } catch (dcmErr) {
+          console.error(`[Scraper:VETA] DCM download error for ${tc} (${recordId}):`, dcmErr);
+        }
+      }
+      const hasValidDcm = isValidDcmFile(dcmFilePath);
+
+      if (hasValidExistingPdf && isCompleted && !isTarget) {
+        results.push({
+          tcNo: tc,
+          fullName: item.fullName,
+          protocolId: recordId,
+          date: item.dateStr,
+          company: cleanCompany,
+          status: 'COMPLETED',
+          pdfPath: webPdfPath,
+          dicomPath: hasValidDcm ? webDcmPath : undefined,
+          institutionType: 'VETA',
+        });
+        processed++;
+        continue;
+      }
+
+      try {
+        const pdfEndpoint = new URL(`/vmssonuc/GetPdfRapor?id=${encodeURIComponent(recordId)}&Grup=0&Recrt=1`, currentPageUrl).toString();
+        const res = await fetch(pdfEndpoint, { headers: { Cookie: cookieHeader }, timeout: 25000 });
+        if (res.ok) {
+          const buf: Buffer = await res.buffer();
+          if (isValidPdfBuffer(buf)) {
+            if (buf.length >= existingSize || isCompleted || !hasValidExistingPdf) {
+              fs.writeFileSync(filePath, buf);
+              console.log(`[Scraper:VETA] Saved PDF for ${item.fullName} (${tc}): ${pdfFileName}`);
+            }
+          }
+        }
+      } catch (downloadErr) {
+        console.error(`[Scraper:VETA] Download error for ${tc} (${recordId}):`, downloadErr);
+      }
+
+      const hasValidPdf = isValidPdfFile(filePath);
+      const status: ScrapedRecord['status'] = hasValidPdf
+        ? (isCompleted ? 'COMPLETED' : 'PARTIAL')
+        : (isPartialStatus ? 'AWAITING_RESULT' : 'AWAITING_RESULT');
+
+      results.push({
+        tcNo: tc,
+        fullName: item.fullName,
+        protocolId: recordId,
+        date: item.dateStr,
+        company: cleanCompany,
+        status,
+        pdfPath: hasValidPdf ? webPdfPath : undefined,
+        dicomPath: hasValidDcm ? webDcmPath : undefined,
+        institutionType: 'VETA',
+      });
+      processed++;
     }
   } catch (err) {
     console.error('[Scraper:VETA] Main error:', err);
   } finally {
     await browser.close();
   }
+  console.log(`[Scraper:VETA] Finished. Total results scraped: ${results.length}`);
   return results;
 };
 
@@ -237,6 +379,7 @@ export const runInfomedScraper = async (
   const targetUrl = portalUrl || 'https://burverta.infomed.com.tr/';
   console.log(`[Scraper:INFOMED] Starting updated scraper for: ${targetUrl}`);
   const pdfDir = ensurePdfDir();
+  const dcmDir = ensureDcmDir();
   const results: ScrapedRecord[] = [];
 
   const browser = await launchChromiumBrowser();
@@ -262,55 +405,88 @@ export const runInfomedScraper = async (
     // 2. Doğrudan Sorgu Sayfasına Git
     await page.goto('https://burverta.infomed.com.tr/WebSonuc/Sorgu', { timeout: 60000, waitUntil: 'networkidle' });
 
-    // 3. Tarih Aralığı Belirle (Tüm güncel yılı tara: 01.01.{year} - bugün)
+    // 3. Tarih Aralığı Belirle (Son 50 takvim günü: ~35+ iş günü)
     const today = new Date();
-    const startDateStr = `01.01.${today.getFullYear()}`;
+    const startDate = new Date(today.getTime());
+    startDate.setDate(startDate.getDate() - 50);
+    const startDateStr = formatDate(startDate);
     const endDateStr = formatDate(today);
+    const toIsoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
     console.log(`[Scraper:INFOMED] Querying date range: ${startDateStr} - ${endDateStr}`);
 
-    // Formu doldur ve act.formPost ile gönder
-    await page.evaluate(({ start, end }) => {
-      const d1 = document.getElementById('tarih1') as HTMLInputElement | null;
-      const d2 = document.getElementById('tarih2') as HTMLInputElement | null;
-      if (d1) d1.value = start;
-      if (d2) d2.value = end;
-      
-      const tcInput = document.getElementById('TcKimlikNo') as HTMLInputElement | null;
-      if (tcInput) tcInput.value = '';
+    const cookies = await context.cookies();
+    const cookieHeader = cookies.map(c => `${c.name}=${c.value}`).join('; ');
+    const fetch = require('node-fetch');
+    const AdmZip = require('adm-zip');
 
-      const form = document.querySelector('form.ws-filter') as HTMLFormElement | null;
-      if (form && (window as any).act && (window as any).act.formPost) {
-        (window as any).act.formPost(form, (window as any).renderTable);
-      }
-    }, { start: startDateStr, end: endDateStr });
-
-    // Kendo Grid'in yüklenmesini bekle
-    await page.waitForTimeout(5000);
-
-    // Kendo Grid DataSource'undan kayıtları oku
-    const rawRecords = await page.evaluate(() => {
-      const $ = (window as any).$;
-      if (!$ || $('.k-grid').length === 0) return [];
-      const grid = $('.k-grid').data('kendoGrid');
-      if (!grid || !grid.dataSource) return [];
-
-      grid.dataSource.pageSize(1000);
-      const data = grid.dataSource.data() || [];
-      return data.map((item: any) => ({
-        protocolId: String(item.ProtokolId || ''),
-        kimlikId: String(item.KimlikId || ''),
-        date: item.ProtokolTarihi ? new Date(item.ProtokolTarihi).toLocaleDateString('tr-TR') : '',
-        fullName: String(item.Hasta || '').trim(),
-        company: String(item.CalistigiBirim || item.Firma || '').trim(),
-        accountCode: String(item.Firma || '').trim(),
-        tcNo: String(item.TcNo || '').trim(),
-        examType: String(item.MuayeneTuru || '').trim(),
-        protocolNo: String(item.ProtokolNo || '').trim()
-      }));
+    // Güncel Burverta (/WebSonuc/Sorgu) anti-forgery token'ını al ve doğrudan IndexListData JSON API'sini çağır
+    const csrfToken = await page.evaluate(() => {
+      const inp = document.querySelector('#wsSorguForm input[name="__RequestVerificationToken"], input[name="__RequestVerificationToken"]') as HTMLInputElement | null;
+      return inp ? inp.value : '';
     });
 
-    console.log(`[Scraper:INFOMED] Found ${rawRecords.length} records from Kendo Grid.`);
+    let rawRows: any[] = [];
+    try {
+      const params = new URLSearchParams();
+      params.set('BasTarih', toIsoDate(startDate));
+      params.set('BitTarih', toIsoDate(today));
+      params.set('TcKimlikNo', '');
+      params.set('ProtokolNo', '');
+      if (csrfToken) params.set('__RequestVerificationToken', csrfToken);
+
+      const listRes = await fetch('https://burverta.infomed.com.tr/WebSonuc/IndexListData', {
+        method: 'POST',
+        headers: {
+          Cookie: cookieHeader,
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: params.toString(),
+        timeout: 30000,
+      });
+      if (listRes.ok) {
+        const parsed = await listRes.json().catch(() => []);
+        if (Array.isArray(parsed)) rawRows = parsed;
+      }
+
+      if (rawRows.length === 0) {
+        const paramsTr = new URLSearchParams();
+        paramsTr.set('BasTarih', startDateStr);
+        paramsTr.set('BitTarih', endDateStr);
+        if (csrfToken) paramsTr.set('__RequestVerificationToken', csrfToken);
+        const listRes2 = await fetch('https://burverta.infomed.com.tr/WebSonuc/IndexListData', {
+          method: 'POST',
+          headers: {
+            Cookie: cookieHeader,
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: paramsTr.toString(),
+          timeout: 30000,
+        });
+        if (listRes2.ok) {
+          const parsed2 = await listRes2.json().catch(() => []);
+          if (Array.isArray(parsed2)) rawRows = parsed2;
+        }
+      }
+    } catch (listErr) {
+      console.error('[Scraper:INFOMED] IndexListData fetch error:', listErr);
+    }
+
+    const rawRecords = rawRows.map((item: any) => ({
+      protocolId: String(item.ProtokolId || ''),
+      kimlikId: String(item.KimlikId || ''),
+      date: item.ProtokolTarihi ? new Date(item.ProtokolTarihi).toLocaleDateString('tr-TR') : '',
+      fullName: String(item.Hasta || '').trim(),
+      company: String(item.CalistigiBirim || item.Firma || '').trim(),
+      accountCode: String(item.Firma || '').trim(),
+      tcNo: String(item.TcNo || '').trim(),
+      examType: String(item.MuayeneTuru || '').trim(),
+      protocolNo: String(item.ProtokolNo || '').trim()
+    }));
+
+    console.log(`[Scraper:INFOMED] Found ${rawRecords.length} records from IndexListData.`);
 
     // Önceliklendirme: targetTcs verilmişse bekleyenleri en öne al, ardından tüm yeni/dış kayıtları tara
     let targetList = rawRecords;
@@ -321,15 +497,67 @@ export const runInfomedScraper = async (
       targetList = [...prioritized, ...others];
     }
 
-    const cookies = await context.cookies();
-    const cookieHeader = cookies.map(c => `${c.name}=${c.value}`).join('; ');
-    const fetch = require('node-fetch');
-    const AdmZip = require('adm-zip');
+    const downloadInfomedDcm = async (protocolId: string, kimlikId: string, dcmFilePath: string, label: string): Promise<boolean> => {
+      if (isValidDcmFile(dcmFilePath)) return true;
+      try {
+        const kartRes = await fetch(
+          `https://burverta.infomed.com.tr/WebSonuc/Kart?id=${encodeURIComponent(protocolId)}&kimlikId=${encodeURIComponent(kimlikId || '')}`,
+          { headers: { Cookie: cookieHeader }, timeout: 15000 }
+        );
+        if (!kartRes.ok) return false;
+        const kartHtml = await kartRes.text();
+        const match = kartHtml.match(/openViewer\(\s*'([^']+)'\s*,\s*'([^']+)'\s*\)/);
+        if (!match) return false;
+
+        const [, pNo, bNo] = match;
+        const pacsRes = await fetch(
+          `https://burverta.infomed.com.tr/Pacs/PacsViewerWithPId?protokolId=${encodeURIComponent(pNo)}&barkodNo=${encodeURIComponent(bNo)}`,
+          { headers: { Cookie: cookieHeader }, timeout: 15000 }
+        );
+        if (!pacsRes.ok) return false;
+        const viewerUrl = (await pacsRes.text()).trim();
+        const uidMatch = viewerUrl.match(/\/viewer\/([^?]+)/);
+        if (!uidMatch) return false;
+        const studyUid = uidMatch[1];
+
+        const seriesRes = await fetch(
+          `https://burverta.infomed.com.tr/wadors/studies/${encodeURIComponent(studyUid)}/series`,
+          { headers: { Cookie: cookieHeader, Accept: 'application/dicom+json' }, timeout: 15000 }
+        );
+        if (!seriesRes.ok) return false;
+        const sJson: any = await seriesRes.json();
+        const seriesUid = sJson?.[0]?.['0020000E']?.Value?.[0];
+        if (!seriesUid) return false;
+
+        const metaRes = await fetch(
+          `https://burverta.infomed.com.tr/wadors/studies/${encodeURIComponent(studyUid)}/series/${encodeURIComponent(seriesUid)}/metadata`,
+          { headers: { Cookie: cookieHeader, Accept: 'application/dicom+json' }, timeout: 15000 }
+        );
+        if (!metaRes.ok) return false;
+        const mJson: any = await metaRes.json();
+        const objectUid = mJson?.[0]?.['00080018']?.Value?.[0];
+        if (!objectUid) return false;
+
+        const wadoUrl = `https://burverta.infomed.com.tr/wadouri?requestType=WADO&studyUID=${encodeURIComponent(studyUid)}&seriesUID=${encodeURIComponent(seriesUid)}&objectUID=${encodeURIComponent(objectUid)}&contentType=application%2Fdicom`;
+        const dRes = await fetch(wadoUrl, { headers: { Cookie: cookieHeader }, timeout: 35000 });
+        if (!dRes.ok) return false;
+        const dBuf: Buffer = await dRes.buffer();
+        if (isValidDcmBuffer(dBuf)) {
+          fs.writeFileSync(dcmFilePath, dBuf);
+          console.log(`[Scraper:INFOMED] Saved DCM for ${label}: ${path.basename(dcmFilePath)}`);
+          return true;
+        }
+      } catch (dcmErr) {
+        console.error(`[Scraper:INFOMED] DCM download error (${protocolId}):`, dcmErr);
+      }
+      return false;
+    };
 
     let processed = 0;
     for (const rec of targetList) {
       if (processed >= limit) break;
       if (!rec.tcNo || rec.tcNo.length < 10 || !rec.protocolId) continue;
+      if (isOlderThanRetentionWindow(rec.date)) continue;
 
       // Zaten eklendiyse atla
       if (results.some(r => r.tcNo === rec.tcNo && r.protocolId === rec.protocolId)) {
@@ -342,11 +570,25 @@ export const runInfomedScraper = async (
       const filePath = path.join(pdfDir, pdfFileName);
       const webPdfPath = `/uploads/pdfs/${pdfFileName}`;
 
+      if (fs.existsSync(filePath) && !isValidPdfFile(filePath)) {
+        try { fs.unlinkSync(filePath); } catch (_) {}
+      }
+
+      const dcmFileName = `${cleanTc}_${cleanProtocolId}.dcm`;
+      const dcmFilePath = path.join(dcmDir, dcmFileName);
+      const webDcmPath = `/uploads/dicoms/${dcmFileName}`;
+      if (fs.existsSync(dcmFilePath) && !isValidDcmFile(dcmFilePath)) {
+        try { fs.unlinkSync(dcmFilePath); } catch (_) {}
+      }
+
       const existingSize = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
-      const hasExistingPdf = existingSize > 1000;
+      const hasExistingPdf = isValidPdfFile(filePath);
       const isTarget = Boolean(targetTcs && targetTcs.includes(rec.tcNo));
 
-      // Eğer hedef hasta DEĞİLSE ve dosya diskte zaten varsa, tekrar indirmeden atla
+      await downloadInfomedDcm(rec.protocolId, rec.kimlikId, dcmFilePath, `${rec.fullName} (${rec.tcNo})`);
+      const hasValidDcm = isValidDcmFile(dcmFilePath);
+
+      // Eğer hedef hasta DEĞİLSE ve geçerli dosya diskte zaten varsa, tekrar indirmeden atla
       if (hasExistingPdf && !isTarget) {
         results.push({
           tcNo: rec.tcNo,
@@ -356,6 +598,7 @@ export const runInfomedScraper = async (
           company: rec.company,
           status: 'COMPLETED',
           pdfPath: webPdfPath,
+          dicomPath: hasValidDcm ? webDcmPath : undefined,
           institutionType: 'INFOMED'
         });
         processed++;
@@ -393,15 +636,15 @@ export const runInfomedScraper = async (
             newPdfBuf = buf;
           }
 
-          if (newPdfBuf && newPdfBuf.length > 1000) {
-            if (newPdfBuf.length >= existingSize || isCompleted || !hasExistingPdf) {
-              fs.writeFileSync(filePath, newPdfBuf);
+          if (isValidPdfBuffer(newPdfBuf)) {
+            if ((newPdfBuf!.length >= existingSize) || isCompleted || !hasExistingPdf) {
+              fs.writeFileSync(filePath, newPdfBuf!);
               console.log(`[Scraper:INFOMED] Saved PDF for ${rec.fullName} (${rec.tcNo}): ${filePath}`);
             }
           }
         }
 
-        const hasPdf = fs.existsSync(filePath) && fs.statSync(filePath).size > 1000;
+        const hasPdf = isValidPdfFile(filePath);
 
         results.push({
           tcNo: rec.tcNo,
@@ -411,6 +654,7 @@ export const runInfomedScraper = async (
           company: rec.company,
           status: hasPdf ? (isCompleted ? 'COMPLETED' : 'PARTIAL') : 'AWAITING_RESULT',
           pdfPath: hasPdf ? webPdfPath : undefined,
+          dicomPath: hasValidDcm ? webDcmPath : undefined,
           institutionType: 'INFOMED'
         });
 

@@ -1,16 +1,12 @@
-/*
- * Project: OSGB Tetkik Takip Sistemi
- * Copyright (C) 2026 szgn_emin
- * 
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License.
- */
+/* Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) <m.e.sezgin04@gmail.com>. Lisans: PolyForm Noncommercial 1.0.0 — Kaynak kod açıktır; yazılı izin olmadan satılamaz, ticari amaçla kullanılamaz veya ücretli bir sisteme dahil edilemez. */
 import React, { useState, useRef, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Company, ExamDefinition, HazardClass, MedicalInstitution, AppSettings, turkishIncludes } from '../types';
+import { Company, CompanySubUnit, ExamDefinition, HazardClass, MedicalInstitution, AppSettings, turkishIncludes } from '../types';
 import { Trash2, Plus, Building2, Save, Check, Receipt, Upload, FileDown, MapPin, Sliders, CheckSquare, Square, Image as ImageIcon, Edit2, XCircle, Database, Download, RefreshCw, AlertTriangle, CreditCard, Banknote, Search, Cloud, Globe, Lock, ShieldCheck, Activity, Link, Eye, Copy, Send, Bell, FileSpreadsheet, Clock, MessageSquare, Smartphone, Key, ExternalLink, Stethoscope } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { AuditLogsPanel } from './AuditLogsPanel';
+import { PersonnelManagementPanel } from './PersonnelManagementPanel';
+import { Users } from 'lucide-react';
 
 interface SettingsViewProps {
   companies: Company[];
@@ -47,7 +43,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   onUpdateSettings
 }) => {
-  const [activeTab, setActiveTab] = useState<'general' | 'companies' | 'company_passwords' | 'whatsapp' | 'exams' | 'institutions' | 'backup' | 'update' | 'odeal'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'companies' | 'personnel' | 'company_passwords' | 'whatsapp' | 'exams' | 'institutions' | 'backup' | 'update' | 'odeal' | 'logs'>('general');
+
+  const masterSpecialists = React.useMemo(() => {
+    if (Array.isArray(settings.specialists) && settings.specialists.length > 0) {
+      return [...settings.specialists].sort((a, b) => a.localeCompare(b, 'tr'));
+    }
+    const invalid = new Set(['-', '.', 'belirlenmedi', 'ek2 firmaya teslim', 'dr', 'al.,', 'yok']);
+    const seen = new Map<string, string>();
+    companies.forEach(c => {
+      const v = String(c.assignedSpecialist || '').replace(/\s+/g, ' ').trim();
+      const k = v.toLocaleLowerCase('tr-TR');
+      if (v.length >= 3 && !invalid.has(k) && !seen.has(k)) seen.set(k, v);
+    });
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, 'tr'));
+  }, [settings.specialists, companies]);
+
+  const masterDoctors = React.useMemo(() => {
+    if (Array.isArray(settings.doctors) && settings.doctors.length > 0) {
+      return [...settings.doctors].sort((a, b) => a.localeCompare(b, 'tr'));
+    }
+    const invalid = new Set(['-', '.', 'belirlenmedi', 'ek2 firmaya teslim', 'dr', 'al.,', 'yok']);
+    const seen = new Map<string, string>();
+    companies.forEach(c => {
+      const v = String(c.assignedDoctor || '').replace(/\s+/g, ' ').trim();
+      const k = v.toLocaleLowerCase('tr-TR');
+      if (v.length >= 3 && !invalid.has(k) && !seen.has(k)) seen.set(k, v);
+    });
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, 'tr'));
+  }, [settings.doctors, companies]);
 
   // Quick Company Password Management State
   const [pwdSearchQuery, setPwdSearchQuery] = useState('');
@@ -145,6 +169,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [cSelectedExams, setCSelectedExams] = useState<string[]>([]);
   const [cPreferredInst, setCPreferredInst] = useState<string>(''); // For forced institution
   const [cPortalPassword, setCPortalPassword] = useState<string>(''); // Firma Portalı Şifresi
+  const [cSubUnits, setCSubUnits] = useState<CompanySubUnit[]>([]);
+
+  // Sub-Unit Inline Draft Editor State
+  const [isEditingSubUnit, setIsEditingSubUnit] = useState(false);
+  const [editingSubUnitId, setEditingSubUnitId] = useState<string | null>(null);
+  const [suName, setSuName] = useState('');
+  const [suHazard, setSuHazard] = useState<string>('');
+  const [suDoctor, setSuDoctor] = useState('');
+  const [suSpecialist, setSuSpecialist] = useState('');
+  const [suPaymentMethod, setSuPaymentMethod] = useState<string>('');
+  const [suForcedInst, setSuForcedInst] = useState('');
+  const [suExams, setSuExams] = useState<string[]>([]);
   
   // Company Selection State (Bulk Delete)
   const [selectedCompanyIds, setSelectedCompanyIds] = useState<string[]>([]);
@@ -177,6 +213,64 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const toggleCompanyExam = (examName: string) => {
     setCSelectedExams(prev => 
+      prev.includes(examName) ? prev.filter(e => e !== examName) : [...prev, examName]
+    );
+  };
+
+  const resetSubUnitDraft = () => {
+    setIsEditingSubUnit(false);
+    setEditingSubUnitId(null);
+    setSuName('');
+    setSuHazard('');
+    setSuDoctor('');
+    setSuSpecialist('');
+    setSuPaymentMethod('');
+    setSuForcedInst('');
+    setSuExams([]);
+  };
+
+  const handleEditSubUnit = (su: CompanySubUnit) => {
+    setIsEditingSubUnit(true);
+    setEditingSubUnitId(su.id);
+    setSuName(su.name);
+    setSuHazard(su.hazardClass || '');
+    setSuDoctor(su.assignedDoctor || '');
+    setSuSpecialist(su.assignedSpecialist || '');
+    setSuPaymentMethod(su.defaultPaymentMethod || '');
+    setSuForcedInst(su.forcedInstitutionId || '');
+    setSuExams(Array.isArray(su.defaultExams) ? su.defaultExams : []);
+  };
+
+  const handleSaveSubUnit = () => {
+    if (!suName.trim()) {
+      alert('Lütfen alt meslek / birim adını girin (örn: Mutfak, Samanlı, HK).');
+      return;
+    }
+    const built: CompanySubUnit = {
+      id: editingSubUnitId || ('su_' + Date.now() + Math.random().toString(36).slice(2, 6)),
+      name: suName.trim(),
+      hazardClass: (suHazard || undefined) as HazardClass | undefined,
+      assignedDoctor: suDoctor.trim() || undefined,
+      assignedSpecialist: suSpecialist.trim() || undefined,
+      defaultPaymentMethod: (suPaymentMethod || undefined) as ('CASH' | 'POS' | 'INVOICE') | undefined,
+      forcedInstitutionId: suForcedInst || undefined,
+      defaultExams: suExams.length > 0 ? suExams : undefined,
+    };
+    setCSubUnits(prev =>
+      editingSubUnitId
+        ? prev.map(x => (x.id === editingSubUnitId ? built : x))
+        : [...prev, built]
+    );
+    resetSubUnitDraft();
+  };
+
+  const handleDeleteSubUnit = (id: string) => {
+    setCSubUnits(prev => prev.filter(x => x.id !== id));
+    if (editingSubUnitId === id) resetSubUnitDraft();
+  };
+
+  const toggleSubUnitExam = (examName: string) => {
+    setSuExams(prev =>
       prev.includes(examName) ? prev.filter(e => e !== examName) : [...prev, examName]
     );
   };
@@ -573,6 +667,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setCSelectedExams(company.defaultExams);
     setCPreferredInst(company.forcedInstitutionId || '');
     setCPortalPassword(company.portalPassword || '');
+    setCSubUnits(Array.isArray(company.subUnits) ? company.subUnits : []);
+    resetSubUnitDraft();
     // Scroll to form (simple implementation)
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -587,6 +683,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setCSelectedExams([]);
     setCPreferredInst('');
     setCPortalPassword('');
+    setCSubUnits([]);
+    resetSubUnitDraft();
   };
 
   const handleStartAddCompany = () => {
@@ -600,6 +698,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setCSelectedExams([]);
     setCPreferredInst('');
     setCPortalPassword('');
+    setCSubUnits([]);
+    resetSubUnitDraft();
   };
 
   const handleCompanySubmit = (e: React.FormEvent) => {
@@ -607,6 +707,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!cName.trim()) return;
 
     if (editingCompanyId) {
+      const existing = companies.find(c => c.id === editingCompanyId);
       const updatedCompany: Company = {
         id: editingCompanyId,
         name: cName.trim(),
@@ -616,7 +717,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         defaultExams: cSelectedExams,
         defaultPaymentMethod: cPaymentMethod,
         forcedInstitutionId: cPreferredInst || undefined,
-        portalPassword: cPortalPassword.trim() || undefined
+        portalPassword: cPortalPassword.trim() || undefined,
+        isPassive: existing?.isPassive,
+        subUnits: cSubUnits.length > 0 ? cSubUnits : undefined
       };
       onUpdateCompany(updatedCompany);
     } else {
@@ -629,7 +732,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         defaultExams: cSelectedExams,
         defaultPaymentMethod: cPaymentMethod,
         forcedInstitutionId: cPreferredInst || undefined,
-        portalPassword: cPortalPassword.trim() || undefined
+        portalPassword: cPortalPassword.trim() || undefined,
+        subUnits: cSubUnits.length > 0 ? cSubUnits : undefined
       };
       onAddCompany(newCompany);
     }
@@ -747,7 +851,12 @@ const handleInstitutionSubmit = (e: React.FormEvent) => {
   const filteredCompanies = companies.filter(c => 
     turkishIncludes(c.name, companySearchQuery) ||
     turkishIncludes(c.assignedDoctor, companySearchQuery) ||
-    turkishIncludes(c.assignedSpecialist, companySearchQuery)
+    turkishIncludes(c.assignedSpecialist, companySearchQuery) ||
+    Boolean(c.subUnits?.some(su =>
+      turkishIncludes(su.name, companySearchQuery) ||
+      turkishIncludes(su.assignedSpecialist || '', companySearchQuery) ||
+      turkishIncludes(su.assignedDoctor || '', companySearchQuery)
+    ))
   );
 
   // --- Bulk Import / Template Logic (Excel .xlsx) ---
@@ -966,6 +1075,13 @@ const handleInstitutionSubmit = (e: React.FormEvent) => {
           Firmalar
         </button>
         <button
+          onClick={() => setActiveTab('personnel')}
+          className={`px-6 py-4 text-center font-bold text-sm transition-colors whitespace-nowrap flex items-center gap-1.5 ${activeTab === 'personnel' ? 'bg-indigo-500/10 text-indigo-400 border-b-2 border-indigo-500' : 'text-indigo-300/80 hover:text-indigo-200 hover:bg-slate-700'}`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Uzmanlar & Hekimler</span>
+        </button>
+        <button
           onClick={() => setActiveTab('company_passwords')}
           className={`px-6 py-4 text-center font-bold text-sm transition-colors whitespace-nowrap flex items-center gap-1.5 ${activeTab === 'company_passwords' ? 'bg-amber-500/10 text-amber-400 border-b-2 border-amber-500' : 'text-amber-400/80 hover:text-amber-300 hover:bg-slate-700'}`}
         >
@@ -1008,10 +1124,25 @@ const handleInstitutionSubmit = (e: React.FormEvent) => {
         >
           Yazılım Güncelleme
         </button>
+        <button
+          onClick={() => setActiveTab('logs')}
+          className={`px-6 py-4 text-center font-bold text-sm transition-colors whitespace-nowrap flex items-center gap-1.5 ${activeTab === 'logs' ? 'bg-slate-900/50 text-emerald-400 border-b-2 border-emerald-500' : 'text-slate-300 hover:text-white hover:bg-slate-700'}`}
+        >
+          <Activity className="w-4 h-4" />
+          <span>Sistem Logları</span>
+        </button>
 
       </div>
 
       <div className="p-6">
+        {activeTab === 'logs' && <AuditLogsPanel />}
+        {activeTab === 'personnel' && (
+          <PersonnelManagementPanel
+            settings={settings}
+            companies={companies}
+            onUpdateSettings={onUpdateSettings}
+          />
+        )}
         {activeTab === 'general' && (
           <div className="space-y-6">
              <div className="bg-slate-900/30 p-6 rounded-lg border border-slate-700 max-w-2xl">
@@ -1428,11 +1559,35 @@ const handleInstitutionSubmit = (e: React.FormEvent) => {
                   {/* Hekim & Uzman */}
                   <div>
                     <label className="block text-xs font-semibold text-slate-400 mb-1">İşyeri Hekimi</label>
-                    <input placeholder="Hekim Adı Soyadı" value={cDoctor} onChange={e => setCDoctor(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded px-3 py-2 text-white text-sm focus:ring-blue-500 outline-none" />
+                    <select
+                      value={cDoctor}
+                      onChange={e => setCDoctor(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded px-3 py-2 text-white text-sm focus:ring-blue-500 outline-none"
+                    >
+                      <option value="">Belirlenmedi</option>
+                      {cDoctor && !masterDoctors.includes(cDoctor) && cDoctor !== 'Belirlenmedi' && (
+                        <option value={cDoctor}>{cDoctor} (Mevcut)</option>
+                      )}
+                      {masterDoctors.map(doc => (
+                        <option key={doc} value={doc}>{doc}</option>
+                      ))}
+                    </select>
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-400 mb-1">İSG Uzmanı</label>
-                    <input placeholder="Uzman Adı Soyadı" value={cSpecialist} onChange={e => setCSpecialist(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded px-3 py-2 text-white text-sm focus:ring-blue-500 outline-none" />
+                    <select
+                      value={cSpecialist}
+                      onChange={e => setCSpecialist(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded px-3 py-2 text-white text-sm focus:ring-blue-500 outline-none"
+                    >
+                      <option value="">Belirlenmedi</option>
+                      {cSpecialist && !masterSpecialists.includes(cSpecialist) && cSpecialist !== 'Belirlenmedi' && (
+                        <option value={cSpecialist}>{cSpecialist} (Mevcut)</option>
+                      )}
+                      {masterSpecialists.map(spec => (
+                        <option key={spec} value={spec}>{spec}</option>
+                      ))}
+                    </select>
                   </div>
 
                   {/* Firma Portalı Şifresi */}
@@ -1489,6 +1644,204 @@ const handleInstitutionSubmit = (e: React.FormEvent) => {
                        );
                      })}
                   </div>
+                </div>
+
+                {/* Alt Meslekler / Birimler (Şube / Departman Bazlı Uzman, Hekim & Tetkik Paketi) */}
+                <div className="pt-3 border-t border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <label className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                        <Sliders className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Alt Meslekler / Birimler (Örn: Mutfak, HK, Samanlı, Gıda)</span>
+                      </label>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Seçilen alt kayda özel İSG uzmanı, hekim, tehlike sınıfı veya tetkik paketi tanımlayabilirsiniz. Boş bırakılan alanlar ana firmadan alınır.
+                      </p>
+                    </div>
+                    {!isEditingSubUnit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetSubUnitDraft();
+                          setIsEditingSubUnit(true);
+                        }}
+                        className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Alt Meslek / Birim Ekle</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {cSubUnits.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {cSubUnits.map(su => (
+                        <div key={su.id} className="bg-slate-950/80 border border-slate-700/80 rounded-lg p-2.5 flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
+                              <span>{su.name}</span>
+                              {su.hazardClass && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 border border-orange-500/30">
+                                  {su.hazardClass}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                              {su.assignedSpecialist ? `Uzman: ${su.assignedSpecialist}` : 'Uzman: Ana Firma'} · {su.assignedDoctor ? `Hekim: ${su.assignedDoctor}` : 'Hekim: Ana Firma'}
+                            </div>
+                            {su.defaultExams && su.defaultExams.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {su.defaultExams.map((ex, i) => (
+                                  <span key={i} className="text-[9px] px-1.5 py-0.5 bg-blue-500/15 text-blue-300 rounded border border-blue-500/30">{ex}</span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleEditSubUnit(su)}
+                              className="p-1 text-slate-400 hover:text-amber-300 transition-colors"
+                              title="Alt Kaydı Düzenle"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSubUnit(su.id)}
+                              className="p-1 text-slate-400 hover:text-red-400 transition-colors"
+                              title="Alt Kaydı Sil"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {isEditingSubUnit && (
+                    <div className="bg-slate-950 border border-amber-500/40 rounded-xl p-3.5 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-amber-300">
+                          {editingSubUnitId ? 'Alt Meslek / Birim Düzenle' : 'Yeni Alt Meslek / Birim Tanımla'}
+                        </span>
+                        <button type="button" onClick={resetSubUnitDraft} className="text-xs text-slate-400 hover:text-white">Kapat</button>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-300 mb-1">Alt Meslek / Birim Adı *</label>
+                          <input
+                            type="text"
+                            placeholder="Örn: Mutfak, HK, Samanlı, Gıda..."
+                            value={suName}
+                            onChange={e => setSuName(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:border-amber-500 outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-300 mb-1">Tehlike Sınıfı (Opsiyonel)</label>
+                          <select
+                            value={suHazard}
+                            onChange={e => setSuHazard(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:border-amber-500 outline-none"
+                          >
+                            <option value="">Ana Firma ile Aynı</option>
+                            <option value={HazardClass.LESS}>Az Tehlikeli</option>
+                            <option value={HazardClass.DANGEROUS}>Tehlikeli</option>
+                            <option value={HazardClass.VERY_DANGEROUS}>Çok Tehlikeli</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-300 mb-1">Ödeme Yöntemi (Opsiyonel)</label>
+                          <select
+                            value={suPaymentMethod}
+                            onChange={e => setSuPaymentMethod(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:border-amber-500 outline-none"
+                          >
+                            <option value="">Ana Firma ile Aynı</option>
+                            <option value="CASH">Nakit</option>
+                            <option value="POS">POS</option>
+                            <option value="INVOICE">Fatura (Cari)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-300 mb-1">İSG Uzmanı (Farklıysa Seçin)</label>
+                          <select
+                            value={suSpecialist}
+                            onChange={e => setSuSpecialist(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:border-amber-500 outline-none"
+                          >
+                            <option value="">Ana Firma ile Aynı</option>
+                            {suSpecialist && !masterSpecialists.includes(suSpecialist) && (
+                              <option value={suSpecialist}>{suSpecialist}</option>
+                            )}
+                            {masterSpecialists.map(sp => (
+                              <option key={sp} value={sp}>{sp}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-300 mb-1">İşyeri Hekimi (Farklıysa Seçin)</label>
+                          <select
+                            value={suDoctor}
+                            onChange={e => setSuDoctor(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:border-amber-500 outline-none"
+                          >
+                            <option value="">Ana Firma ile Aynı</option>
+                            {suDoctor && !masterDoctors.includes(suDoctor) && (
+                              <option value={suDoctor}>{suDoctor}</option>
+                            )}
+                            {masterDoctors.map(dr => (
+                              <option key={dr} value={dr}>{dr}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-300 mb-1">Zorunlu Kurum (Opsiyonel)</label>
+                          <select
+                            value={suForcedInst}
+                            onChange={e => setSuForcedInst(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-white focus:border-amber-500 outline-none"
+                          >
+                            <option value="">Ana Firma ile Aynı</option>
+                            {institutions.map(inst => (
+                              <option key={inst.id} value={inst.id}>{inst.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-[11px] font-semibold text-slate-300">Alt Kayda Özel Tetkik Paketi (Boş bırakılırsa ana firma paketi kullanılır)</span>
+                          <span className="text-[10px] text-slate-400 font-mono">Seçili: {suExams.length}</span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 max-h-40 overflow-y-auto custom-scrollbar p-1">
+                          {exams.map(exam => {
+                            const isChecked = suExams.includes(exam.name);
+                            return (
+                              <div
+                                key={exam.id}
+                                onClick={() => toggleSubUnitExam(exam.name)}
+                                className={`cursor-pointer px-2.5 py-1.5 rounded border flex items-center justify-between text-[11px] transition-all ${
+                                  isChecked
+                                    ? 'bg-amber-500/20 border-amber-500 text-amber-200 font-semibold'
+                                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800'
+                                }`}
+                              >
+                                <span className="truncate mr-1">{exam.name}</span>
+                                {isChecked && <Check className="w-3 h-3 text-amber-400 shrink-0" />}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button type="button" onClick={resetSubUnitDraft} className="px-3 py-1 bg-slate-800 text-slate-300 rounded text-xs">Vazgeç</button>
+                        <button type="button" onClick={handleSaveSubUnit} className="px-3.5 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded text-xs font-bold">Alt Kaydı Ekle / Güncelle</button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Butonlar */}
@@ -1590,6 +1943,19 @@ const handleInstitutionSubmit = (e: React.FormEvent) => {
                         )}
                       </h5>
                       <p className="text-xs text-slate-400">{company.assignedDoctor} • {company.assignedSpecialist}</p>
+                      {company.subUnits && company.subUnits.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {company.subUnits.map(su => (
+                            <span
+                              key={su.id}
+                              title={`${su.name}${su.assignedSpecialist ? ' · ' + su.assignedSpecialist : ''}${su.assignedDoctor ? ' · ' + su.assignedDoctor : ''}`}
+                              className="text-[10px] px-1.5 py-0.5 bg-amber-500/15 text-amber-300 rounded border border-amber-500/30 font-semibold"
+                            >
+                              {su.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <div className="flex flex-wrap gap-1 mt-1">
                         {company.defaultExams.map((ex, i) => (
                            <span key={i} className="text-[10px] px-1.5 py-0.5 bg-slate-800 text-slate-400 rounded border border-slate-600">{ex}</span>

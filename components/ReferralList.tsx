@@ -1,11 +1,4 @@
-/*
- * Project: OSGB Tetkik Takip Sistemi
- * Copyright (C) 2026 szgn_emin
- * 
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License.
- */
+/* Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) <m.e.sezgin04@gmail.com>. Lisans: PolyForm Noncommercial 1.0.0 — Kaynak kod açıktır; yazılı izin olmadan satılamaz, ticari amaçla kullanılamaz veya ücretli bir sisteme dahil edilemez. */
 import React, { useState } from 'react';
 import { 
   Trash2,
@@ -16,10 +9,14 @@ import {
   MessageSquare,
   Edit2,
   Printer,
-  RefreshCw
+  RefreshCw,
+  Clock,
+  Contrast
 } from 'lucide-react';
 import { Referral, Status, MedicalInstitution } from '../types';
 import { getApiToken } from '../services/useServerData';
+import { getHealthDataRetentionInfo } from '../utils/retention';
+import { DicomViewerModal } from './DicomViewerModal';
 
 interface ReferralListProps {
   referrals: Referral[];
@@ -42,6 +39,7 @@ export const ReferralList: React.FC<ReferralListProps> = ({
   isAdmin = false
 }) => {
   const [loadingPdf, setLoadingPdf] = useState<string | null>(null);
+  const [viewerDicom, setViewerDicom] = useState<{ url: string; title: string; filename: string } | null>(null);
 
   const handleViewPdf = async (rawUrl: string, name?: string, tc?: string) => {
     if (!rawUrl) return;
@@ -160,9 +158,14 @@ export const ReferralList: React.FC<ReferralListProps> = ({
                 {/* Firma & Kurum */}
                 <td className="px-4 py-2.5">
                   <div className="flex flex-col space-y-1">
-                      <div className="flex items-center space-x-1.5">
-                         <Building2 className="w-3.5 h-3.5 text-slate-500" />
+                      <div className="flex items-center space-x-1.5 flex-wrap">
+                         <Building2 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                          <span className="text-sm text-slate-300 font-medium truncate max-w-[150px]" title={referral.employee?.company}>{referral.employee?.company || '-'}</span>
+                         {(referral.subUnitName || referral.employee?.department) && (
+                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold truncate max-w-[110px]" title={referral.subUnitName || referral.employee?.department}>
+                             {referral.subUnitName || referral.employee?.department}
+                           </span>
+                         )}
                       </div>
                       {!compact && (
                         <div className="flex items-center space-x-1.5">
@@ -236,22 +239,69 @@ export const ReferralList: React.FC<ReferralListProps> = ({
 
                 {/* Actions */}
                 <td className="px-4 py-2.5 text-right">
-                   <div className="flex items-center justify-end space-x-1">
-                      {referral.resultPdfPath && (
-                         <button 
-                            type="button"
-                            onClick={() => handleViewPdf(referral.resultPdfPath!, referral.employee?.fullName, referral.employee?.tcNo)}
-                            disabled={loadingPdf === referral.resultPdfPath}
-                            className="text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/10 p-1.5 rounded-lg transition-all disabled:opacity-50"
-                            title={referral.status === 'PARTIAL' ? 'Kısmi PDF Raporunu Aç' : 'Tamamlanan PDF Raporunu Aç'}
-                         >
-                            {loadingPdf === referral.resultPdfPath ? (
-                              <RefreshCw className="w-4 h-4 text-emerald-400 animate-spin" />
-                            ) : (
-                              <FileText className="w-4 h-4 text-emerald-400" />
+                   <div className="flex items-center justify-end space-x-1.5">
+                      {referral.pdfExpired ? (
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30 whitespace-nowrap"
+                          title={referral.pdfDeletedAt ? `Silinme: ${new Date(referral.pdfDeletedAt).toLocaleDateString('tr-TR')}` : '30 iş günü dolduğu için silindi'}
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>Süresi Doldu (Silindi)</span>
+                        </span>
+                      ) : (referral.resultPdfPath || referral.dicomPath) ? (() => {
+                        const ret = getHealthDataRetentionInfo(referral.pdfUploadedAt || referral.referralDate);
+                        const rem = ret ? ret.remainingBusinessDays : null;
+                        const badgeClass = rem === null
+                          ? 'bg-slate-700/60 text-slate-300 border-slate-600'
+                          : rem <= 3
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                            : rem <= 10
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+                        return (
+                          <div className="flex items-center space-x-1">
+                            {ret && (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${badgeClass}`}
+                                title={`Son gün: ${ret.expiresAtDisplay} (30 iş günü)`}
+                              >
+                                <Clock className="w-2.5 h-2.5" />
+                                <span>{rem === 0 ? 'Son gün' : `Silinmeye ${rem} iş günü`}</span>
+                              </span>
                             )}
-                         </button>
-                      )}
+                            {referral.dicomPath && (
+                              <button
+                                type="button"
+                                onClick={() => setViewerDicom({
+                                  url: referral.dicomPath!,
+                                  title: `${referral.employee?.fullName || 'Hasta'} (${referral.employee?.tcNo || '-'})`,
+                                  filename: `${(referral.employee?.fullName || 'Rontgen').replace(/[^a-zA-Z0-9çÇğĞıİöÖşŞüÜ_ -]/g, '_')}_${referral.employee?.tcNo || ''}.dcm`
+                                })}
+                                className="text-cyan-400 hover:text-cyan-300 hover:bg-cyan-500/10 px-1.5 py-1 rounded-lg transition-all flex items-center gap-1 text-[10px] font-bold border border-cyan-500/30"
+                                title="Röntgen (DICOM .dcm) Görüntüle"
+                              >
+                                <Contrast className="w-3.5 h-3.5" />
+                                <span>Röntgen</span>
+                              </button>
+                            )}
+                            {referral.resultPdfPath && (
+                              <button 
+                                 type="button"
+                                 onClick={() => handleViewPdf(referral.resultPdfPath!, referral.employee?.fullName, referral.employee?.tcNo)}
+                                 disabled={loadingPdf === referral.resultPdfPath}
+                                 className="text-slate-400 hover:text-emerald-400 hover:bg-emerald-500/10 p-1.5 rounded-lg transition-all disabled:opacity-50"
+                                 title={referral.status === 'PARTIAL' ? 'Kısmi PDF Raporunu Aç' : 'Tamamlanan PDF Raporunu Aç'}
+                              >
+                                 {loadingPdf === referral.resultPdfPath ? (
+                                   <RefreshCw className="w-4 h-4 text-emerald-400 animate-spin" />
+                                 ) : (
+                                   <FileText className="w-4 h-4 text-emerald-400" />
+                                 )}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })() : null}
                       {onPrint && !referral.isExternalRecord && (
                          <button 
                             onClick={() => onPrint(referral)}
@@ -286,6 +336,15 @@ export const ReferralList: React.FC<ReferralListProps> = ({
           </tbody>
         </table>
       </div>
+      {viewerDicom && (
+        <DicomViewerModal
+          dicomUrl={viewerDicom.url}
+          title={viewerDicom.title}
+          filename={viewerDicom.filename}
+          authToken={getApiToken() || undefined}
+          onClose={() => setViewerDicom(null)}
+        />
+      )}
     </div>
   );
 };

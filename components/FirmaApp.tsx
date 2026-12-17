@@ -1,5 +1,7 @@
+/* Copyright (c) 2026 Mehmet Emin Sezgin (szgn_emin) <m.e.sezgin04@gmail.com>. Lisans: PolyForm Noncommercial 1.0.0 — Kaynak kod açıktır; yazılı izin olmadan satılamaz, ticari amaçla kullanılamaz veya ücretli bir sisteme dahil edilemez. */
 import React, { useState, useEffect } from 'react';
-import { Search, FileText, Download, Eye, Building2, Lock, CheckCircle, Clock, AlertCircle, X, LogOut, ShieldCheck, RefreshCw } from 'lucide-react';
+import { Search, FileText, Download, Eye, Building2, Lock, CheckCircle, Clock, AlertCircle, X, LogOut, ShieldCheck, RefreshCw, Contrast } from 'lucide-react';
+import { DicomViewerModal } from './DicomViewerModal';
 
 interface CompanyInfo {
     id: string;
@@ -132,6 +134,7 @@ export const FirmaApp: React.FC = () => {
 
     // State for In-App PDF Preview Modal & Loading Indicators
     const [previewPdf, setPreviewPdf] = useState<{ url: string; title: string; filename: string } | null>(null);
+    const [viewerDicom, setViewerDicom] = useState<{ url: string; title: string; filename: string } | null>(null);
     const [pdfActionLoading, setPdfActionLoading] = useState<string | null>(null);
 
     // Secure PDF View Handler (Blob URL based, Zero tokens exposed in URL)
@@ -379,6 +382,10 @@ export const FirmaApp: React.FC = () => {
 
             {/* Main Area: SADECE TC ARAMA YERİ */}
             <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-6">
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex items-center gap-2.5 text-xs text-amber-900">
+                    <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>Sunucuya yüklenen sağlık verileri <strong>30 iş günü</strong> sonunda otomatik olarak silinir.</span>
+                </div>
                 
                 {/* Arama Kutusu */}
                 <div className="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-slate-200">
@@ -474,20 +481,37 @@ export const FirmaApp: React.FC = () => {
                                             <span className="text-base font-bold text-slate-900">
                                                 {r.name || 'İsimsiz Personel'}
                                             </span>
-                                            {isCompleted ? (
+                                            {r.pdfExpired || r.status === 'EXPIRED' ? (
+                                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                                                    <Clock className="w-3.5 h-3.5 mr-1 text-rose-600" />
+                                                    30 İş Günü Doldu (Veri Silindi)
+                                                </span>
+                                            ) : isCompleted ? (
                                                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                                     <CheckCircle className="w-3.5 h-3.5 mr-1 text-emerald-600" />
                                                     Sonuç Hazır
                                                 </span>
                                             ) : isPartial ? (
                                                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                                                    <CheckCircle className="w-3.5 h-3.5 mr-1 text-blue-600" />
-                                                    Kısmi Sonuç ({completedExams.length}/{completedExams.length + pendingExams.length})
+                                                    <Clock className="w-3.5 h-3.5 mr-1 text-blue-600" />
+                                                    Kısmi Sonuç {completedExams.length + pendingExams.length > 0 ? `(${completedExams.length}/${completedExams.length + pendingExams.length})` : '(Eksik)'}
                                                 </span>
                                             ) : (
                                                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
                                                     <Clock className="w-3.5 h-3.5 mr-1 text-amber-600" />
                                                     Sonuç Bekleniyor
+                                                </span>
+                                            )}
+                                            {hasPdf && r.retention && (
+                                                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                                                    r.retention.remainingBusinessDays <= 3
+                                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                        : r.retention.remainingBusinessDays <= 10
+                                                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                }`}>
+                                                    <Clock className="w-3 h-3 mr-1" />
+                                                    {r.retention.remainingBusinessDays === 0 ? 'Son gün' : `Silinmesine ${r.retention.remainingBusinessDays} iş günü kaldı`} · {r.retention.expiresAtDisplay}
                                                 </span>
                                             )}
                                         </div>
@@ -530,8 +554,22 @@ export const FirmaApp: React.FC = () => {
                                         )}
                                     </div>
 
-                                    {/* Sağ Taraf: SADECE İKİ BUTON (GÖRÜNTÜLE & İNDİR) */}
-                                    <div className="flex items-center space-x-2 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100 flex-shrink-0">
+                                    {/* Sağ Taraf: RÖNTGEN + GÖRÜNTÜLE & İNDİR */}
+                                    <div className="flex flex-wrap items-center gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100 flex-shrink-0">
+                                        {r.dicomUrl && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setViewerDicom({
+                                                    url: r.dicomUrl,
+                                                    title: `${r.name || 'Hasta'} (${r.tc || ''})`,
+                                                    filename: `${(r.name || 'Rontgen').replace(/[^a-zA-Z0-9çÇğĞıİöÖşŞüÜ_ -]/g, '_')}_${r.tc || ''}.dcm`
+                                                })}
+                                                className="inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-semibold text-cyan-800 bg-cyan-50 hover:bg-cyan-100 border border-cyan-300 transition-colors shadow-sm gap-1.5"
+                                            >
+                                                <Contrast className="w-4 h-4 text-cyan-700" />
+                                                <span>Röntgen (DCM)</span>
+                                            </button>
+                                        )}
                                         {hasPdf ? (
                                             <>
                                                 {/* 1. GÖRÜNTÜLE BUTONU */}
@@ -564,12 +602,17 @@ export const FirmaApp: React.FC = () => {
                                                     <span>İndir</span>
                                                 </button>
                                             </>
-                                        ) : (
+                                        ) : r.pdfExpired || r.status === 'EXPIRED' ? (
+                                            <span className="inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 gap-1.5">
+                                                <Clock className="w-4 h-4 text-rose-500" />
+                                                <span>30 İş Günü Doldu (Veri Silindi)</span>
+                                            </span>
+                                        ) : !r.dicomUrl ? (
                                             <span className="inline-flex items-center px-3.5 py-2 rounded-xl text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 gap-1.5">
                                                 <Clock className="w-4 h-4 text-amber-500" />
                                                 <span>Rapor Henüz Hazır Değil</span>
                                             </span>
-                                        )}
+                                        ) : null}
                                     </div>
                                 </div>
                             );
@@ -578,6 +621,15 @@ export const FirmaApp: React.FC = () => {
                 )}
             </main>
             {renderPdfModal()}
+            {viewerDicom && (
+                <DicomViewerModal
+                    dicomUrl={viewerDicom.url}
+                    title={viewerDicom.title}
+                    filename={viewerDicom.filename}
+                    authToken={token || sessionStorage.getItem('firma_portal_jwt') || ''}
+                    onClose={() => setViewerDicom(null)}
+                />
+            )}
         </div>
     );
 };
