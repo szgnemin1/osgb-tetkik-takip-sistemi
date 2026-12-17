@@ -3,7 +3,15 @@
   "private": true,
   "version": "1.0.0",
   "description": "OSGB Tetkik ve Sevk Takip Uygulaması",
-  "author": "OSGB Pro",
+  "author": {
+    "name": "Mehmet Emin Sezgin",
+    "email": "m.e.sezgin04@gmail.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/szgnemin1/osgb-tetkik-takip-sistemi.git"
+  },
+  "license": "PolyForm-Noncommercial-1.0.0",
   "engines": {
     "node": ">=16.0.0"
   },
