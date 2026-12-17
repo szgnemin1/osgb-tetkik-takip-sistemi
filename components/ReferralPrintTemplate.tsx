@@ -91,6 +91,10 @@ export const ReferralPrintTemplate: React.FC<Props> = ({ referral, institution, 
           </div>
         )}
 
+        <div className="mt-6 pt-2 border-t border-gray-200 text-[9px] text-gray-400 text-right">
+          OSGB Tetkik &amp; Sevk Takip · © 2026 Mehmet Emin Sezgin
+        </div>
+
       </div>
     </div>
   );

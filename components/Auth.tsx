@@ -73,6 +73,7 @@ export const Auth: React.FC<AuthProps> = ({ onAuthenticated }) => {
             {loading ? 'İşleniyor...' : 'Giriş Yap'}
           </button>
         </form>
+        <p className="mt-6 pt-4 border-t border-slate-800 text-[10px] text-slate-500">© 2026 Mehmet Emin Sezgin · PolyForm Noncommercial 1.0.0</p>
       </div>
     </div>
   );
